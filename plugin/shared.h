@@ -228,9 +228,19 @@ private:
     uint32_t nextAmbientScan_ = 0;
     // What the last look at the host's traffic found (one log line every 10 s).
     struct TrafficSeen {
-        unsigned cars = 0, shared = 0, mission = 0, unknownType = 0, named = 0, driverLeft = 0, movingFound = 0;
+        unsigned scanned = 0, extra = 0, moving = 0, movingShared = 0, ownSpeed = 0, noDriver = 0;
+        unsigned mission = 0, unknownType = 0, player = 0, offered = 0, far = 0, occupied = 0, closest = 9999;
     };
     TrafficSeen trafficSeen_{};
+    // Every car around: the scanner's, and those only the game's own list of nearby cars has.
+    struct FoundCar {
+        Entity ref{};
+        Vec3 pos{};
+        uint32_t popType = 0;
+        bool mission = false, moving = false;
+    };
+    std::vector<FoundCar> findCars(Entity me, Entity car, Vec3 here, Vec3 other, uint32_t now);
+    MotionTracker motion_;
     uint32_t nextTrafficLine_ = 0;
     unsigned trafficLines_ = 0;
     uint8_t scanPhase_ = 0;

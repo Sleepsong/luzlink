@@ -257,6 +257,19 @@ static void testPopulation() {
         CHECK(gone.size() == 2 && gone[0] == farCar && gone[1] == farDriver);
     }
 
+    // 4c. Motion told by position alone.
+    {
+        MotionTracker m;
+        CHECK(!m.look(1, {0, 0, 0}, 1000) && !m.look(2, {50, 0, 0}, 1000));
+        CHECK(!m.look(1, {0.5f, 0, 0}, 1100));  // too soon to tell
+        CHECK(m.look(1, {9, 0, 0}, 1900) && !m.look(2, {50.2f, 0, 0}, 1900));
+        CHECK(m.look(1, {9, 0, 0}, 5000));    // waits at a light
+        CHECK(!m.look(1, {9, 0, 0}, 9000));   // parked by now
+        CHECK(m.size() == 2);
+        m.prune(12000);
+        CHECK(m.size() == 1);
+    }
+
     // 5. Guest suppression, stale timeout, disconnect fallback & cleanup safety filter.
     {
         PopulationController guest;

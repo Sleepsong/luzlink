@@ -263,6 +263,31 @@ std::vector<NetId> PopulationController::selectAmbientTrim(const EntitySync& syn
     return dropOrder;
 }
 
+bool MotionTracker::look(uint64_t key, Vec3 pos, uint32_t now) {
+    auto [it, fresh] = seen_.try_emplace(key);
+    Seen& s = it->second;
+    if (fresh) {
+        s.pos = pos;
+        s.at = now;
+        return false;
+    }
+    if (timeDiff(now, s.at) >= static_cast<int32_t>(kMinLookMs)) {
+        const float step = length(pos - s.pos);
+        if (step >= kStepM && step < 400.f) {
+            s.moved = true;
+            s.movedAt = now;
+        }
+        s.pos = pos;
+        s.at = now;
+    }
+    return s.moved && timeDiff(now, s.movedAt) <= static_cast<int32_t>(kRememberMs);
+}
+
+void MotionTracker::prune(uint32_t now) {
+    for (auto it = seen_.begin(); it != seen_.end();)
+        it = timeDiff(now, it->second.at) > static_cast<int32_t>(kForgetMs) ? seen_.erase(it) : std::next(it);
+}
+
 bool PopulationController::isStillAmbient(const SharedThing& s) {
     if (s.desc.kind == Thing::Ped) return (s.frame.pedFlags & kPedFlagInVehicle) == 0;
     return (s.frame.seats & 1u) == 0 && length(s.frame.vel) < 1.f;

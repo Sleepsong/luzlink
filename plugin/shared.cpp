@@ -1501,6 +1501,48 @@ void SharedWorld::releaseAllAmbient(Link& link) {
     }
 }
 
+std::vector<SharedWorld::FoundCar> SharedWorld::findCars(Entity me, Entity car, Vec3 here, Vec3 other, uint32_t now) {
+    std::vector<FoundCar> out;
+    trafficSeen_ = {};
+    if (swissScanner_.ready()) {
+        const auto& hits = swissScanner_.vehicles();
+        out.reserve(hits.size() + 32);
+        for (const auto& h : hits)
+            if (h.entity != car) out.push_back({h.entity, Vec3{h.posX, h.posY, h.posZ}, h.popType, h.isMission, false});
+    }
+    trafficSeen_.scanned = static_cast<unsigned>(out.size());
+    std::array<Entity, 32> nearBuf{};
+    const int n = scanNearby(me, true, nearBuf.data(), static_cast<int>(nearBuf.size()));
+    const size_t known = out.size();
+    for (int i = 0; i < n && i < static_cast<int>(nearBuf.size()); ++i) {
+        const Entity v = nearBuf[static_cast<size_t>(i)];
+        if (!v.valid() || v == car) continue;
+        if (std::any_of(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(known),
+                        [&](const FoundCar& f) { return f.ref == v; }))
+            continue;
+        if (!exists(v)) continue;
+        const uint32_t pt = nativeExists(kGetEntityPopulationType)
+                                ? static_cast<uint32_t>(ENTITY::GET_ENTITY_POPULATION_TYPE(v)) : 0u;
+        out.push_back({v, position(v), pt, ENTITY::IS_ENTITY_A_MISSION_ENTITY(v) != FALSE, false});
+        ++trafficSeen_.extra;
+    }
+    for (auto& f : out) {
+        f.moving = motion_.look(f.ref.a * 0x9E3779B97F4A7C15ull ^ f.ref.b, f.pos, now);
+        if (!f.moving) continue;
+        ++trafficSeen_.moving;
+        if (idOf(f.ref) != 0) ++trafficSeen_.movingShared;
+        else trafficSeen_.closest = std::min(trafficSeen_.closest, static_cast<unsigned>(length(f.pos - here)));
+    }
+    motion_.prune(now);
+    // Moving cars first, the closest to either player before the others.
+    auto nearest = [&](const FoundCar& f) { return std::min(length(f.pos - here), length(f.pos - other)); };
+    std::stable_sort(out.begin(), out.end(), [&](const FoundCar& a, const FoundCar& b) {
+        if (a.moving != b.moving) return a.moving;
+        return a.moving && nearest(a) < nearest(b);
+    });
+    return out;
+}
+
 void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, Entity me, Vec3 here, Vec3 peerPos,
                                   Entity car, Entity puppet, Entity secondary,
                                   const std::function<bool(Entity)>& bodyOwns, int& adoptionsThisTick,
@@ -1556,132 +1598,72 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
         if (m == kLeadA || m == kLeadB) return Rider::Player;
         return idOf(occ) != 0 || ENTITY::IS_ENTITY_A_MISSION_ENTITY(occ) ? Rider::Leave : Rider::Take;
     };
-    // A car with an unknown population type (0) counts as traffic when somebody drives it.
-    auto drivenUnknown = [&](Entity v, uint32_t popType) {
-        return popType == 0u && exists(v) && VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1).valid();
-    };
     if (ambPhase == 0) {
-        trafficSeen_ = {};
-        if (swissScanner_.ready()) {
-            const auto& hits = swissScanner_.vehicles();
-            const int total = static_cast<int>(hits.size());
-            const int limit = std::min(total, kMaxAmbientInspect);
-            const int start = total > 0 ? (ambVehCursor_ % total) : 0;
-            if (total > 0) ambVehCursor_ = static_cast<uint16_t>((start + limit) % total);
-            for (int step = 0; step < limit; ++step) {
-                const auto& h = hits[static_cast<size_t>((start + step) % total)];
-                const Entity v = h.entity;
-                if (v == car) continue;
-                ++trafficSeen_.cars;
-                if (idOf(v)) {
-                    ++trafficSeen_.shared;
-                    continue;
-                }
-                if (h.isMission) {
-                    ++trafficSeen_.mission;
-                    continue;
-                }
-                if (!PopulationController::isAmbientPopType(h.popType)) {
-                    ++trafficSeen_.unknownType;
-                    if (!drivenUnknown(v, h.popType)) continue;
-                }
-                if (!exists(v) || isProtected(v, me, puppet, secondary, bodyOwns)) continue;
-                if (ENTITY::IS_ENTITY_DEAD(v)) continue;
-
-                RefCandidate rc;
-                rc.ref = v;
-                bool badOccupant = false;
-                const float speed = ENTITY::GET_ENTITY_SPEED(v);
-                const Entity drv = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
-                if (drv.valid() && exists(drv)) {
-                    const Rider who = riderOf(drv);
-                    if (who == Rider::Player) badOccupant = true;
-                    else if (who == Rider::Take) rc.occRefs[rc.occCount++] = drv;
-                    if (who == Rider::Take && isProtected(drv, me, puppet, secondary, bodyOwns)) ++trafficSeen_.named;
-                    if (who == Rider::Leave) ++trafficSeen_.driverLeft;
-                }
-                if (!badOccupant && (drv.valid() || speed >= 0.25f)) {
-                    const int maxPass = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(v), 0, 3);
-                    for (int seat = 0; seat < maxPass; ++seat) {
-                        const Entity occ = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, seat);
-                        if (!occ.valid() || !exists(occ)) continue;
-                        const Rider who = riderOf(occ);
-                        if (who == Rider::Player) {
-                            badOccupant = true;
-                            break;
-                        }
-                        if (who == Rider::Leave) continue;
-                        if (rc.occCount < rc.occRefs.size()) rc.occRefs[rc.occCount++] = occ;
-                    }
-                }
-                if (badOccupant) continue;
-
-                AmbientCandidate ac;
-                ac.kind = Thing::Vehicle;
-                ac.pos = Vec3{h.posX, h.posY, h.posZ};
-                ac.occupants = rc.occCount;
-                ac.moving = speed > 1.0f;
-                ac.parked = !drv.valid() && speed < 0.25f;
-                if (ac.moving) ++trafficSeen_.movingFound;
-                cands.push_back(ac);
-                refs.push_back(rc);
+        const auto found = findCars(me, car, here, peerPos, now);
+        const size_t movers = static_cast<size_t>(
+            std::count_if(found.begin(), found.end(), [](const FoundCar& f) { return f.moving; }));
+        const size_t others = found.size() - movers;
+        const size_t limit = std::min<size_t>(found.size(), std::max<size_t>(kMaxAmbientInspect, std::min<size_t>(movers, 96)));
+        for (size_t step = 0; step < limit; ++step) {
+            // Every moving car each time, then the others in turn.
+            const size_t at = step < movers ? step : movers + (ambVehCursor_ + step - movers) % others;
+            const FoundCar& f = found[at];
+            const Entity v = f.ref;
+            if (idOf(v)) continue;
+            if (f.mission) {
+                ++trafficSeen_.mission;
+                continue;
             }
-        } else {
-            std::array<Entity, 32> nearBuf{};
-            const int nearVehs = scanNearby(me, true, nearBuf.data(), static_cast<int>(nearBuf.size()));
-            const int limit = std::min(nearVehs, kMaxAmbientInspect);
-            const int start = nearVehs > 0 ? (ambVehCursor_ % nearVehs) : 0;
-            if (nearVehs > 0) ambVehCursor_ = static_cast<uint16_t>((start + limit) % nearVehs);
-            for (int step = 0; step < limit; ++step) {
-                const Entity v = nearBuf[static_cast<size_t>((start + step) % nearVehs)];
-                if (v == car || idOf(v) || !exists(v) || isProtected(v, me, puppet, secondary, bodyOwns)) continue;
-                if (ENTITY::IS_ENTITY_A_MISSION_ENTITY(v)) continue;
-                if (nativeExists(kGetEntityPopulationType)) {
-                    const auto pt = static_cast<uint32_t>(ENTITY::GET_ENTITY_POPULATION_TYPE(v));
-                    if (!PopulationController::isAmbientPopType(pt) && !drivenUnknown(v, pt)) continue;
-                }
-                if (ENTITY::IS_ENTITY_DEAD(v)) continue;
-
-                RefCandidate rc;
-                rc.ref = v;
-                bool badOccupant = false;
-                const float speed = ENTITY::GET_ENTITY_SPEED(v);
-                const Entity drv = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
-                if (drv.valid() && exists(drv)) {
-                    const Rider who = riderOf(drv);
-                    if (who == Rider::Player) badOccupant = true;
-                    else if (who == Rider::Take) rc.occRefs[rc.occCount++] = drv;
-                    if (who == Rider::Take && isProtected(drv, me, puppet, secondary, bodyOwns)) ++trafficSeen_.named;
-                    if (who == Rider::Leave) ++trafficSeen_.driverLeft;
-                }
-                if (!badOccupant && (drv.valid() || speed >= 0.25f)) {
-                    const int maxPass = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(v), 0, 3);
-                    for (int seat = 0; seat < maxPass; ++seat) {
-                        const Entity occ = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, seat);
-                        if (!occ.valid() || !exists(occ)) continue;
-                        const Rider who = riderOf(occ);
-                        if (who == Rider::Player) {
-                            badOccupant = true;
-                            break;
-                        }
-                        if (who == Rider::Leave) continue;
-                        if (rc.occCount < rc.occRefs.size()) rc.occRefs[rc.occCount++] = occ;
-                    }
-                }
-                if (badOccupant) continue;
-
-                const Vec3 vp = position(v);
-                AmbientCandidate ac;
-                ac.kind = Thing::Vehicle;
-                ac.pos = vp;
-                ac.occupants = rc.occCount;
-                ac.moving = speed > 1.0f;
-                ac.parked = !drv.valid() && speed < 0.25f;
-                if (ac.moving) ++trafficSeen_.movingFound;
-                cands.push_back(ac);
-                refs.push_back(rc);
+            if (!exists(v)) continue;
+            const Entity drv = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
+            const bool driven = drv.valid() && exists(drv);
+            if (!PopulationController::isAmbientPopType(f.popType)) {
+                ++trafficSeen_.unknownType;
+                if (f.popType != 0u || (!driven && !f.moving)) continue;
             }
+            if (isProtected(v, me, puppet, secondary, bodyOwns) || ENTITY::IS_ENTITY_DEAD(v)) continue;
+
+            RefCandidate rc;
+            rc.ref = v;
+            bool playerIn = false;
+            const float speed = ENTITY::GET_ENTITY_SPEED(v);
+            if (driven) {
+                const Rider who = riderOf(drv);
+                if (who == Rider::Player) playerIn = true;
+                else if (who == Rider::Take) rc.occRefs[rc.occCount++] = drv;
+            }
+            if (!playerIn && (driven || f.moving || speed >= 0.25f)) {
+                const int maxPass = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(v), 0, 3);
+                for (int seat = 0; seat < maxPass; ++seat) {
+                    const Entity occ = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, seat);
+                    if (!occ.valid() || !exists(occ)) continue;
+                    const Rider who = riderOf(occ);
+                    if (who == Rider::Player) {
+                        playerIn = true;
+                        break;
+                    }
+                    if (who == Rider::Take && rc.occCount < rc.occRefs.size()) rc.occRefs[rc.occCount++] = occ;
+                }
+            }
+            if (playerIn) {
+                ++trafficSeen_.player;
+                continue;
+            }
+            AmbientCandidate ac;
+            ac.kind = Thing::Vehicle;
+            ac.pos = f.pos;
+            ac.occupants = rc.occCount;
+            ac.moving = f.moving || speed > 1.f;
+            ac.parked = !driven && !ac.moving && speed < 0.25f;
+            if (ac.moving) {
+                ++trafficSeen_.offered;
+                if (speed > 1.f) ++trafficSeen_.ownSpeed;
+                if (!driven) ++trafficSeen_.noDriver;
+            }
+            cands.push_back(ac);
+            refs.push_back(rc);
         }
+        if (others > 0 && limit > movers) ambVehCursor_ = static_cast<uint16_t>((ambVehCursor_ + limit - movers) % others);
     } else {
         if (swissScanner_.ready()) {
             const auto& hits = swissScanner_.peds();
@@ -1777,7 +1759,7 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
             (void)id;
             if (s.mine && s.priority == EntityPriority::Ambient && PopulationController::isStillAmbient(s)) ++still;
         }
-        const size_t limit = PopulationController::stillLimit(budget);
+        const size_t limit = PopulationController::stillIntake(budget);
         size_t room = still < limit ? limit - still : 0;
         std::vector<AmbientCandidate> keptCands;
         std::vector<RefCandidate> keptRefs;
@@ -1842,7 +1824,7 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
     }
 }
 
-void SharedWorld::tickGuestAmbientCleanup(uint32_t /*now*/, uint8_t ambPhase, Entity me, Vec3 here, Entity car,
+void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity me, Vec3 here, Entity car,
                                           Entity puppet, Entity secondary,
                                           const std::function<bool(Entity)>& bodyOwns) {
     std::vector<GuestCleanupCandidate> cands;
@@ -1852,18 +1834,28 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t /*now*/, uint8_t ambPhase, En
 
     static constexpr int kMaxCleanInspect = 64;
     if (ambPhase == 0) {
-        auto inspectVeh = [&](Entity v, Vec3 vpos, uint32_t popType, bool isMission) {
-            if (v == car || isMission || idOf(v) != 0) return;
+        auto inspectVeh = [&](Entity v, Vec3 vpos, uint32_t popType, bool isMission, bool moves) {
+            if (v == car || idOf(v) != 0) return;
+            if (isMission) {
+                ++trafficSeen_.mission;
+                return;
+            }
             if (!exists(v)) return;
-            const bool unknownDriven = popType == 0u && VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1).valid();
-            if (!PopulationController::isAmbientPopType(popType) && !unknownDriven) return;
+            const bool unknownDriven = popType == 0u && (moves || VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1).valid());
+            if (!PopulationController::isAmbientPopType(popType) && !unknownDriven) {
+                ++trafficSeen_.unknownType;
+                return;
+            }
             GuestCleanupCandidate gc;
             gc.kind = Thing::Vehicle;
             gc.distM = length(vpos - here);
-            if (gc.distM > pop_.config().guestCleanupRadius) return;
+            if (gc.distM > pop_.config().guestCleanupRadius) {
+                ++trafficSeen_.far;
+                return;
+            }
             gc.popType = unknownDriven ? 5u : popType;
             gc.onScreen = ENTITY::IS_ENTITY_ON_SCREEN(v) != FALSE;
-            gc.moving = ENTITY::GET_ENTITY_SPEED(v) > 1.f;
+            gc.moving = moves || ENTITY::GET_ENTITY_SPEED(v) > 1.f;
             gc.protectedEntity = isProtected(v, me, puppet, secondary, bodyOwns);
             gc.missionEntity = isMission;
             gc.sharedEntity = false;
@@ -1884,34 +1876,21 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t /*now*/, uint8_t ambPhase, En
                     }
                 }
             }
+            if (gc.hasProtectedOccupant) ++trafficSeen_.occupied;
             cands.push_back(gc);
             refs.push_back(v);
         };
-        if (swissScanner_.ready()) {
-            const auto& hits = swissScanner_.vehicles();
-            const int total = static_cast<int>(hits.size());
-            const int limit = std::min(total, kMaxCleanInspect);
-            const int start = total > 0 ? (guestCleanVehCursor_ % total) : 0;
-            if (total > 0) guestCleanVehCursor_ = static_cast<uint16_t>((start + limit) % total);
-            for (int step = 0; step < limit; ++step) {
-                const auto& h = hits[static_cast<size_t>((start + step) % total)];
-                inspectVeh(h.entity, Vec3{h.posX, h.posY, h.posZ}, h.popType, h.isMission);
-            }
-        } else {
-            std::array<Entity, 32> nearBuf{};
-            const int nearVehs = scanNearby(me, true, nearBuf.data(), static_cast<int>(nearBuf.size()));
-            const int limit = std::min(nearVehs, kMaxCleanInspect);
-            const int start = nearVehs > 0 ? (guestCleanVehCursor_ % nearVehs) : 0;
-            if (nearVehs > 0) guestCleanVehCursor_ = static_cast<uint16_t>((start + limit) % nearVehs);
-            for (int step = 0; step < limit; ++step) {
-                const Entity v = nearBuf[static_cast<size_t>((start + step) % nearVehs)];
-                if (v == car || idOf(v) != 0 || !exists(v)) continue;
-                const uint32_t pt = nativeExists(kGetEntityPopulationType)
-                                        ? static_cast<uint32_t>(ENTITY::GET_ENTITY_POPULATION_TYPE(v))
-                                        : 0u;
-                inspectVeh(v, position(v), pt, ENTITY::IS_ENTITY_A_MISSION_ENTITY(v) != FALSE);
-            }
+        const auto found = findCars(me, car, here, here, now);
+        const size_t movers = static_cast<size_t>(
+            std::count_if(found.begin(), found.end(), [](const FoundCar& f) { return f.moving; }));
+        const size_t others = found.size() - movers;
+        const size_t limit = std::min<size_t>(found.size(), std::max<size_t>(kMaxCleanInspect, std::min<size_t>(movers, 96)));
+        for (size_t step = 0; step < limit; ++step) {
+            const auto& f = found[step < movers ? step : movers + (guestCleanVehCursor_ + step - movers) % others];
+            inspectVeh(f.ref, f.pos, f.popType, f.mission, f.moving);
         }
+        if (others > 0 && limit > movers)
+            guestCleanVehCursor_ = static_cast<uint16_t>((guestCleanVehCursor_ + limit - movers) % others);
     } else {
         auto inspectPed = [&](Entity p, Vec3 ppos, uint32_t popType, bool isMission) {
             if (isMission || !PopulationController::isAmbientPopType(popType) || idOf(p) != 0) return;
@@ -2054,6 +2033,7 @@ void SharedWorld::reset(bool host, bool reconnect) {
     lastApplyDescAt_ = 0;
     tickCounter_ = 0;
     swissScanner_.reset();
+    motion_.clear();
     if (!reconnect) {
         spawnFailures_ = 0;
         lastError_.clear();
@@ -2403,7 +2383,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         if (capsSuppressed_) restoreDensityCaps();
         if (pop_.mode() == PopulationMode::NearShared && peer && !suspended && !scanRanThisTick &&
             (!nextAmbientScan_ || timeDiff(now, nextAmbientScan_) >= 0)) {
-            nextAmbientScan_ = now + (perf ? (450u + 150u * perf->dampenLevel()) : 450u);
+            nextAmbientScan_ = now + (perf ? (300u + 150u * perf->dampenLevel()) : 300u);
             scanRanThisTick = true;
             const uint8_t phase = ambPhase_;
             ambPhase_ = static_cast<uint8_t>(phase ^ 1u);
@@ -2449,22 +2429,23 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             if (it != bindings_.end() && it->second.ref.valid()) ++here2;
             else ++waiting;
         }
-        char line[256];
+        const auto& t = trafficSeen_;
+        char line[384];
         if (host_) {
             std::snprintf(line, sizeof(line),
-                          "LuzLink: traffic: sharing %u cars (%u moving), %u people; last scan: %u cars, %u shared, %u "
-                          "mission, %u unknown type, %u named drivers, %u drivers left out, %u moving to share",
-                          cars, moving, peds, trafficSeen_.cars, trafficSeen_.shared, trafficSeen_.mission,
-                          trafficSeen_.unknownType, trafficSeen_.named, trafficSeen_.driverLeft, trafficSeen_.movingFound);
+                          "LuzLink: traffic: sharing %u cars (%u moving), %u people; found %u+%u cars, %u odd, %u move "
+                          "(%u shared, closest other %u m); offered %u (%u by own speed, %u driverless), left out: %u "
+                          "mission, %u type, %u player",
+                          cars, moving, peds, t.scanned, t.extra, unsigned(swissScanner_.odd()), t.moving, t.movingShared,
+                          t.closest, t.offered, t.ownSpeed, t.noDriver, t.mission, t.unknownType, t.player);
         } else {
-            unsigned own = 0;
-            for (const auto& hit : swissScanner_.vehicles())
-                if (hit.entity != car && idOf(hit.entity) == 0) ++own;
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
-                          "failed; own cars left %u, cleaned %u",
-                          cars, moving, peds, here2, waiting, unsigned(spawnFailures_), own,
-                          unsigned(pop_.stats().guestCleaned));
+                          "failed; found %u+%u cars, %u odd, %u move (%u the host's, closest other %u m); kept: %u mission, "
+                          "%u type, %u far, %u occupied; cleaned %u",
+                          cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
+                          unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
+                          t.far, t.occupied, unsigned(pop_.stats().guestCleaned));
         }
         logLine(line);
     }

@@ -5,6 +5,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 #include "luzlink/entities.h"
@@ -119,6 +120,31 @@ struct PopulationStats {
     uint32_t packetsRecv = 0;
 };
 
+// Which things move, told by where they are from one look to the next. The game's own speed is 0 for traffic far enough
+// away that it is only led along the road, until something touches it.
+class MotionTracker {
+public:
+    static constexpr float kStepM = 1.f;           // moved this far since the last look: it moves
+    static constexpr uint32_t kMinLookMs = 250;    // looks closer together than this say nothing
+    static constexpr uint32_t kRememberMs = 6000;  // a car that waits at a light still counts for this long
+    static constexpr uint32_t kForgetMs = 8000;
+
+    // Notes KEY at POS and says whether it moves.
+    bool look(uint64_t key, Vec3 pos, uint32_t now);
+    void prune(uint32_t now);
+    void clear() { seen_.clear(); }
+    size_t size() const { return seen_.size(); }
+
+private:
+    struct Seen {
+        Vec3 pos{};
+        uint32_t at = 0;
+        uint32_t movedAt = 0;
+        bool moved = false;
+    };
+    std::map<uint64_t, Seen> seen_;
+};
+
 class PopulationController {
 public:
     static constexpr uint32_t kHeartbeatMs = 1000;
@@ -154,6 +180,8 @@ public:
     // How many slots still entries may hold. The rest stays free for cars on the road, which otherwise are never
     // shared once parked cars and pedestrians have filled the budget.
     static uint8_t stillLimit(uint8_t budget) { return static_cast<uint8_t>(budget / 2); }
+    // How many may be taken in while no moving car needs the room.
+    static uint8_t stillIntake(uint8_t budget) { return static_cast<uint8_t>(budget - budget / 4); }
 
     // Ambient entries to give up: all that are out of range of both players, then, when moving cars wait for NEEDED
     // slots, the farthest still ones above stillLimit().

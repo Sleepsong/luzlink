@@ -876,7 +876,10 @@ public:
 
                 uint32_t ecsId = 0;
                 if (!safeReadVal(entPtr + 0x9Cull, ecsId)) continue;
-                if (etype == kEntityTypeVehicle && (ecsId & 0x3E0000u) != 0x40000u) continue;
+                if (etype == kEntityTypeVehicle && (ecsId & 0x3E0000u) != 0x40000u) {
+                    ++buildingOdd_;
+                    continue;
+                }
                 if (etype == kEntityTypePed && (ecsId & 0x3E0000u) != 0x60000u) continue;
 
                 uint32_t flagsE8 = 0;
@@ -906,6 +909,8 @@ public:
             cursor_ = 0;
             readyVehs_.swap(buildingVehs_);
             readyPeds_.swap(buildingPeds_);
+            odd_ = buildingOdd_;
+            buildingOdd_ = 0;
             ++completedSweeps_;
             lastSweepMs_ = nowMs;
             return true;
@@ -917,11 +922,14 @@ public:
     const std::vector<SwissEntityHit>& peds() const { return readyPeds_; }
     uint32_t completedSweeps() const { return completedSweeps_; }
     bool ready() const { return completedSweeps_ > 0; }
+    // Cars in the last sweep that are not set up the usual way, and were passed over.
+    uint32_t odd() const { return odd_; }
 
 private:
     uint32_t cursor_ = 0;
     uint32_t completedSweeps_ = 0;
     uint32_t lastSweepMs_ = 0;
+    uint32_t buildingOdd_ = 0, odd_ = 0;
     std::vector<SwissEntityHit> buildingVehs_, buildingPeds_;
     std::vector<SwissEntityHit> readyVehs_, readyPeds_;
 };
