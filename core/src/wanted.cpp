@@ -85,6 +85,9 @@ void WantedSync::reset(bool host, uint32_t now) {
     lastLocalStars_ = 0;
     authStars_ = 0;
     peerSpotted_ = false;
+    clearHold_ = false;
+    clearedAt_ = 0;
+    clearedStars_ = 0;
     haveHostPolicy_ = false;
     hostMode_ = WantedMode::Proximity;
     hostRadiusM_ = kDefaultWantedRadiusM;
@@ -219,6 +222,10 @@ bool WantedSync::onEvent(const WantedEvent& ev, uint32_t now, const WantedConfig
         if (ev.op != WantedOp::CrimeReport) return false;
         stats_.crimesRecv++;
         if (cfg.mode == WantedMode::Off || ev.stars == 0) return true;
+        // Sent before the partner's game took the clear: the chase we both just escaped, not a new one.
+        if (clearHold_ && (ev.flags & kWantedFlagBringingHeat) && ev.stars <= clearedStars_ &&
+            timeDiff(now, clearedAt_) < static_cast<int32_t>(kClearHoldMs))
+            return true;
 
         const float radius = clampRadius(cfg.radiusM);
         const float splitRadius = radius + std::max(10.f, cfg.splitExtraM);
@@ -299,6 +306,10 @@ bool WantedSync::onEvent(const WantedEvent& ev, uint32_t now, const WantedConfig
     const bool isClear = (ev.flags & kWantedFlagClear) != 0 || ev.stars == 0;
     if (isClear) {
         if (coupled_) {
+            clearHold_ = true;
+            clearedAt_ = now;
+            clearedStars_ = std::max(authStars_, lastLocalStars_);
+            lastReapplyAt_ = now ? now : 1;
             coupled_ = false;
             authStars_ = 0;
             peerSpotted_ = false;
@@ -316,6 +327,7 @@ bool WantedSync::onEvent(const WantedEvent& ev, uint32_t now, const WantedConfig
     if ((ev.flags & kWantedFlagCoupled) == 0) return true;
 
     const bool wasCoupled = coupled_;
+    clearHold_ = false;
     coupled_ = true;
     authStars_ = ev.stars;
     peerSpotted_ = (ev.flags & kWantedFlagSpotted) != 0;
@@ -495,6 +507,9 @@ WantedCommands WantedSync::tick(const WantedSample& in, const WantedConfig& cfg)
             closeSince_ = 0;
             if (effStars == 0) {
                 // Host shook off the police: clear guest simultaneously and reset coupling.
+                clearHold_ = true;
+                clearedAt_ = now;
+                clearedStars_ = std::max(authStars_, prevLocalStars);
                 coupled_ = false;
                 authStars_ = 0;
                 splitSince_ = 0;
@@ -538,8 +553,23 @@ WantedCommands WantedSync::tick(const WantedSample& in, const WantedConfig& cfg)
             cfg.shareCops && authStars_ > 0 && (coupled_ || (effStars > 0 && in.hasPeer && dist <= shareDist));
     } else {
         // Guest side.
+        // After a joint escape the game shows the old stars a little longer, and in a shared car those went straight
+        // back to the host as a new chase, without end. They count for nothing until they are gone; if the game
+        // does not let go of them, clear again.
+        if (clearHold_) {
+            const int32_t since = timeDiff(now, clearedAt_);
+            if (localStars > clearedStars_ || since >= static_cast<int32_t>(kClearGiveUpMs) ||
+                (localStars == 0 && since >= static_cast<int32_t>(kClearHoldMs))) {
+                clearHold_ = false;
+            } else if (localStars > 0 && !cmd.applyStars &&
+                       timeDiff(now, lastReapplyAt_) >= static_cast<int32_t>(kGuestReapplyMs)) {
+                cmd.applyStars = true;
+                cmd.targetStars = 0;
+                lastReapplyAt_ = now ? now : 1;
+            }
+        }
         const bool starsRose =
-            prevHaveLocal && localStars > prevLocalStars && !(inGrace && localStars <= appliedTarget_);
+            !clearHold_ && prevHaveLocal && localStars > prevLocalStars && !(inGrace && localStars <= appliedTarget_);
         const Vec3 crimePos = in.hasCrimePos && finitePos(in.crimePos) ? in.crimePos : in.localPos;
         const bool hasCrimePos = finitePos(crimePos);
 
@@ -561,7 +591,7 @@ WantedCommands WantedSync::tick(const WantedSample& in, const WantedConfig& cfg)
         const bool decoupleBlocked =
             decoupleCooldownUntil_ != 0 && timeDiff(now, decoupleCooldownUntil_) < 0;
         if (!decoupleBlocked) decoupleCooldownUntil_ = 0;
-        if (!coupled_ && !decoupleBlocked && localStars > 0 && in.hasPeer && mode == WantedMode::Proximity) {
+        if (!coupled_ && !decoupleBlocked && !clearHold_ && localStars > 0 && in.hasPeer && mode == WantedMode::Proximity) {
             bool bringTriggered = false;
             if (in.sameVehicle) {
                 bringTriggered = true;

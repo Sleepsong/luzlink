@@ -89,6 +89,8 @@ void PopulationController::configure(const PopulationConfig& cfg) {
     cfg_.enterDist = std::clamp(cfg_.enterDist, 40.f, 240.f);
     cfg_.leaveDist = std::clamp(std::max(cfg_.leaveDist, cfg_.enterDist + 10.f), cfg_.enterDist + 10.f, 265.f);
     cfg_.guestCleanupRadius = std::clamp(cfg_.guestCleanupRadius, 30.f, cfg_.enterDist);
+    cfg_.carRange = std::clamp(cfg_.carRange, cfg_.enterDist, 320.f);
+    cfg_.carLeave = std::max(cfg_.carRange + 25.f, cfg_.leaveDist);
     cfg_.maxCleanupsPerScan = std::clamp<uint8_t>(cfg_.maxCleanupsPerScan, 1, 16);
     if (cfg_.staleTimeoutMs < 1500) cfg_.staleTimeoutMs = 1500;
 }
@@ -175,7 +177,7 @@ uint8_t PopulationController::effectiveBudget(float pacerScale, bool congested, 
 
 std::vector<size_t> PopulationController::selectAmbientCandidates(const std::vector<AmbientCandidate>& candidates,
                                                                   Vec3 hostPos, Vec3 peerPos, uint8_t currentAmbient,
-                                                                  uint8_t budget, float maxRange) {
+                                                                  uint8_t budget, float maxRange, float carRange) {
     std::vector<size_t> chosen;
     if (currentAmbient >= budget || candidates.empty()) return chosen;
     const Vec3 mid = (hostPos + peerPos) * 0.5f;
@@ -192,8 +194,9 @@ std::vector<size_t> PopulationController::selectAmbientCandidates(const std::vec
         if (c.kind != Thing::Vehicle && c.kind != Thing::Ped) continue;
         const float dHost = length(c.pos - hostPos);
         const float dPeer = length(c.pos - peerPos);
-        const float peerLimit = std::max(EntitySync::kEnter, maxRange + 15.f);
-        if (dHost > maxRange || dPeer > peerLimit) continue;
+        const float range = c.kind == Thing::Vehicle && c.moving ? std::max(maxRange, carRange) : maxRange;
+        const float peerLimit = std::max(EntitySync::kEnter, range + 15.f);
+        if (dHost > range || dPeer > peerLimit) continue;
         const float dMid = length(c.pos - mid);
         float score = dMid;
         // Prefer active road traffic vehicles slightly over distant parked cars / idle peds.
@@ -288,13 +291,18 @@ void MotionTracker::prune(uint32_t now) {
         it = timeDiff(now, it->second.at) > static_cast<int32_t>(kForgetMs) ? seen_.erase(it) : std::next(it);
 }
 
+float PopulationController::spawnUrgency(const SharedThing& s, float distM) {
+    return s.desc.kind == Thing::Vehicle && !isStillAmbient(s) ? distM * 0.3f : distM;
+}
+
 bool PopulationController::isStillAmbient(const SharedThing& s) {
     if (s.desc.kind == Thing::Ped) return (s.frame.pedFlags & kPedFlagInVehicle) == 0;
     return (s.frame.seats & 1u) == 0 && length(s.frame.vel) < 1.f;
 }
 
 std::vector<NetId> PopulationController::selectAmbientYield(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
-                                                            uint8_t budget, uint16_t needed, float maxRange) {
+                                                            uint8_t budget, uint16_t needed, float maxRange,
+                                                            float carRange) {
     struct Entry {
         NetId id;
         float dist;
@@ -310,7 +318,9 @@ std::vector<NetId> PopulationController::selectAmbientYield(const EntitySync& sy
         if (!s.mine || s.priority != EntityPriority::Ambient) continue;
         ++total;
         const float d = nearest(s);
-        if (d > maxRange) {
+        // A car keeps the longer range while it waits at a light, and its driver with it.
+        const bool ofCar = s.desc.kind == Thing::Vehicle || (s.frame.pedFlags & kPedFlagInVehicle) != 0;
+        if (d > (ofCar ? std::max(maxRange, carRange) : maxRange)) {
             if (dropped.insert(id).second) out.push_back(id);
         } else if (isStillAmbient(s)) {
             still.push_back({id, d});

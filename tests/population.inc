@@ -257,6 +257,38 @@ static void testPopulation() {
         CHECK(gone.size() == 2 && gone[0] == farCar && gone[1] == farDriver);
     }
 
+    // 4d. Moving cars are shared from farther off than what stands or walks, keep that range at a light, and the
+    //     partner's game makes them first.
+    {
+        EntitySync sync(true);
+        const Vec3 h{0, 0, 0}, p{5, 0, 0};
+        AmbientCandidate car, parked, ped;
+        car.pos = parked.pos = ped.pos = {260, 0, 0};
+        car.moving = true;
+        parked.parked = true;
+        ped.kind = Thing::Ped;
+        ped.moving = true;
+        const auto picked = PopulationController::selectAmbientCandidates({ped, parked, car}, h, p, 0, 50, 190.f, 280.f);
+        CHECK(picked.size() == 1 && picked[0] == 2);
+
+        EntityFrame f;
+        f.timeMs = 1000;
+        f.pos = {290, 0, 0};
+        const NetId waits = sync.add(Description{Thing::Vehicle, 0x111, 1, 1}, f, EntityPriority::Ambient);
+        const NetId walks = sync.add(Description{Thing::Ped, 0x222, 0, 0}, f, EntityPriority::Ambient);
+        f.pos = {320, 0, 0};
+        const NetId gone = sync.add(Description{Thing::Vehicle, 0x111, 1, 1}, f, EntityPriority::Ambient);
+        const auto out = PopulationController::selectAmbientYield(sync, h, p, 50, 0, 210.f, 305.f);
+        CHECK(waits && walks && gone && out.size() == 2);
+        CHECK(std::count(out.begin(), out.end(), waits) == 0);
+
+        SharedThing rolling = *sync.find(waits), standing = rolling;
+        rolling.frame.vel = {20, 0, 0};
+        rolling.frame.seats = 1;
+        standing.frame.seats = 0;
+        CHECK(PopulationController::spawnUrgency(rolling, 200.f) < PopulationController::spawnUrgency(standing, 90.f));
+    }
+
     // 4c. Motion told by position alone.
     {
         MotionTracker m;

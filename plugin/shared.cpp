@@ -467,21 +467,22 @@ void SharedWorld::load(const std::wstring& iniPath) {
                                                       static_cast<int>(kMaxAmbientBudget)));
     pcfg.enterDist = static_cast<float>(std::clamp(iniInt(iniPath, L"world", L"traffic_radius", 190), 80, 240));
     pcfg.leaveDist = std::min(265.f, pcfg.enterDist + 20.f);
+    pcfg.carRange = static_cast<float>(std::clamp(iniInt(iniPath, L"world", L"traffic_car_radius", 280), 80, 320));
     pcfg.suppressGuest = iniInt(iniPath, L"world", L"traffic_suppress", 1) != 0;
     pcfg.guestCleanupRadius = std::clamp(pcfg.enterDist - 5.f, 60.f, 235.f);
     pcfg.maxCleanupsPerScan = 16;
     pcfg.probe = iniInt(iniPath, L"world", L"traffic_probe", 0) != 0;
     pop_.configure(pcfg);
     pop_.reset(true);
-    cfg_.enterDist = std::max(EntitySync::kEnter, pop_.config().enterDist + 15.f);
-    cfg_.leaveDist = std::max(EntitySync::kLeave, pop_.config().leaveDist + 15.f);
+    cfg_.enterDist = std::max(EntitySync::kEnter, pop_.config().carRange + 15.f);
+    cfg_.leaveDist = std::max(EntitySync::kLeave, pop_.config().carLeave + 15.f);
     restoreDensityCaps();  // hot-reload safety: never leave persistent caps stuck at 0 after Insert reload
     wildlifeEnabled_ = iniInt(iniPath, L"world", L"wildlife", 1) != 0;
     std::snprintf(line, sizeof(line),
-                  "LuzLink: traffic (S3.3) & wildlife (S3.8): enabled=%d budget=%u radius=%.0f/%.0f m suppress=%d "
+                  "LuzLink: traffic (S3.3) & wildlife (S3.8): enabled=%d budget=%u radius=%.0f/%.0f m cars=%.0f m suppress=%d "
                   "wildlife=%d probe=%d",
                   pop_.config().enabled ? 1 : 0, unsigned(pop_.config().maxAmbient), pop_.config().enterDist,
-                  pop_.config().leaveDist, pop_.config().suppressGuest ? 1 : 0, wildlifeEnabled_ ? 1 : 0,
+                  pop_.config().leaveDist, pop_.config().carRange, pop_.config().suppressGuest ? 1 : 0, wildlifeEnabled_ ? 1 : 0,
                   pop_.config().probe ? 1 : 0);
     logLine(line);
 }
@@ -1731,12 +1732,12 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
     {
         uint16_t needed = 0;
         for (const auto& c : cands) {
-            if (c.kind == Thing::Vehicle && c.moving && length(c.pos - here) <= pop_.config().enterDist)
+            if (c.kind == Thing::Vehicle && c.moving && length(c.pos - here) <= pop_.config().carRange)
                 needed = static_cast<uint16_t>(needed + 1u + std::min<uint8_t>(c.occupants, 4u));
         }
         needed = std::min<uint16_t>(needed, 24u);
         const auto yieldIds = PopulationController::selectAmbientYield(sync_, here, peerPos, budget, needed,
-                                                                       pop_.config().leaveDist);
+                                                                       pop_.config().leaveDist, pop_.config().carLeave);
         uint32_t yielded = 0;
         for (NetId id : yieldIds) {
             if (!sync_.remove(link, id)) continue;
@@ -1778,7 +1779,7 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
 
     const auto selected = PopulationController::selectAmbientCandidates(
         cands, here, peerPos, static_cast<uint8_t>(std::min<uint16_t>(curAmbient, 255u)), budget,
-        pop_.config().enterDist);
+        pop_.config().enterDist, pop_.config().carRange);
     uint32_t adopted = 0;
     (void)heavyDescThisTick;
     (void)maxHeavyDesc;
@@ -1833,6 +1834,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
     refs.reserve(32);
 
     static constexpr int kMaxCleanInspect = 64;
+    const float carCleanup = std::max(pop_.config().guestCleanupRadius, pop_.config().carRange - 5.f);
     if (ambPhase == 0) {
         auto inspectVeh = [&](Entity v, Vec3 vpos, uint32_t popType, bool isMission, bool moves) {
             if (v == car || idOf(v) != 0) return;
@@ -1849,7 +1851,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
             GuestCleanupCandidate gc;
             gc.kind = Thing::Vehicle;
             gc.distM = length(vpos - here);
-            if (gc.distM > pop_.config().guestCleanupRadius) {
+            if (gc.distM > carCleanup) {
                 ++trafficSeen_.tooFar;
                 return;
             }
@@ -1940,7 +1942,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
         }
     }
 
-    const auto picks = PopulationController::selectGuestCleanups(cands, pop_.config().guestCleanupRadius,
+    const auto picks = PopulationController::selectGuestCleanups(cands, ambPhase == 0 ? carCleanup : pop_.config().guestCleanupRadius,
                                                                  pop_.config().maxCleanupsPerScan);
     uint32_t cleaned = 0;
     for (size_t idx : picks) {
@@ -2197,8 +2199,10 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             }
         }
 
+        // Only moving traffic reaches farther than this (see traffic_car_radius).
+        const float nearRange = std::max(EntitySync::kEnter, pop_.config().enterDist + 15.f);
         const float promoteLimit =
-            std::max(cfg_.enterDist, (host_ && cfg_.missions && missionFarActive_) ? missionFarRangeM_ : EntitySync::kEnter);
+            std::max(nearRange, (host_ && cfg_.missions && missionFarActive_) ? missionFarRangeM_ : EntitySync::kEnter);
         auto promote = [&](Entity target, EntityPriority prio, bool mission) {
             if (!exists(target) || isProtected(target, me, puppet, secondary, bodyOwns)) return;
             if (const NetId existing = idOf(target)) {
@@ -2241,7 +2245,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     if (!st || !st->mine || st->priority >= EntityPriority::Interacted) return;
                 }
                 const float missionPedRange = (host_ && cfg_.missions && missionFarActive_) ? missionFarRangeM_ : 60.f;
-                const float copPedRange = std::max(cfg_.enterDist - 15.f, 185.f);
+                const float copPedRange = std::max(nearRange - 15.f, 185.f);
                 const float maxPedDist = std::max(host_ && shareCops ? copPedRange : 60.f, missionPedRange);
                 if (dist > maxPedDist) return;
                 if (!exists(p) || isProtected(p, me, puppet, secondary, bodyOwns)) return;
@@ -2312,7 +2316,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     if (!st || !st->mine || st->priority >= EntityPriority::Interacted) return;
                 }
                 const float missionVehRange = (host_ && cfg_.missions && missionFarActive_) ? missionFarRangeM_ : 80.f;
-                const float copVehRange = std::max(cfg_.enterDist, 205.f);
+                const float copVehRange = std::max(nearRange, 205.f);
                 const float maxVehDist = std::max(host_ && shareCops ? copVehRange : 80.f, missionVehRange);
                 if (dist > maxVehDist) return;
                 if (!exists(v) || isProtected(v, me, puppet, secondary, bodyOwns)) return;
@@ -2419,6 +2423,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         nextTrafficLine_ = now + 10000u;
         ++trafficLines_;
         unsigned cars = 0, moving = 0, here2 = 0, waiting = 0, peds = 0;
+        float farthest = 0.f;
         for (const auto& [id, s] : sync_.items()) {
             if (s.mine != host_) continue;
             if (s.desc.kind == Thing::Ped) ++peds;
@@ -2426,7 +2431,10 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             ++cars;
             if (length(s.frame.vel) > 1.f) ++moving;
             const auto it = bindings_.find(id);
-            if (it != bindings_.end() && it->second.ref.valid()) ++here2;
+            if (it != bindings_.end() && it->second.ref.valid()) {
+                ++here2;
+                farthest = std::max(farthest, length(s.frame.pos - here));
+            }
             else ++waiting;
         }
         const auto& t = trafficSeen_;
@@ -2442,10 +2450,10 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
                           "failed; found %u+%u cars, %u odd, %u move (%u the host's, closest other %u m); kept: %u mission, "
-                          "%u type, %u far, %u occupied; cleaned %u",
+                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m",
                           cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
                           unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
-                          t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned));
+                          t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest);
         }
         logLine(line);
     }
@@ -2528,7 +2536,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 (isMission && missionFarActive_) ? std::max(baseSpawnLimit, missionFarRangeM_) : baseSpawnLimit;
             const float dHere = length(s.frame.pos - here);
             if ((!b.retry || timeDiff(now, b.retry) >= 0) && dHere <= spawnLimit) {
-                spawnQueue.push_back({id, s.priority, dHere});
+                spawnQueue.push_back({id, s.priority, PopulationController::spawnUrgency(s, dHere)});
             }
         }
         std::sort(spawnQueue.begin(), spawnQueue.end(), [](const SpawnCand& a, const SpawnCand& c) {

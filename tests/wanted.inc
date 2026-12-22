@@ -470,4 +470,37 @@ static void testWanted() {
         CHECK(!host.coupled() && !guest.coupled());
         CHECK(host.stats().crimesIgnoredFar >= 1);
     }
+
+    // 9. Together in one car, escaping once is enough: what is left of the guest's stars while the clear takes
+    //    effect must not come back to the host as a new chase. A new, bigger crime still counts.
+    {
+        WantedConfig cfg;
+        const Vec3 pH{0, 0, 10}, pG{1, 0, 10};
+        // lagMs: how long the guest's game goes on showing its star after the clear; the first clears can fail too.
+        for (const uint32_t lagMs : {60u, 400u, 2500u}) {
+            WantedSync host(true), guest(false);
+            host.reset(true, 100);
+            guest.reset(false, 100);
+            uint8_t hs = 0, gs = 0;
+            uint32_t escapes = 0, joins = 0, clearFrom = 0, startedAt = 0;
+            for (uint32_t t = 200; t <= 90000; t += 30) {
+                if (t >= 1000 && !startedAt) hs = 1, startedAt = t;
+                if (hs && t - startedAt >= 18000) hs = 0, startedAt = t;  // the police give up after 18 s
+                auto hc = host.tick(makeSample(t, hs, hs > 0, pH, pG, true), cfg);
+                if (hc.applyStars && hc.targetStars > hs) hs = hc.targetStars, startedAt = t;
+                if (hc.notice == WantedNotice::EscapedTogether) ++escapes, clearFrom = t;
+                if (hc.notice == WantedNotice::CoupledJoin) ++joins;
+                for (const auto& ev : hc.outgoing) guest.onEvent(ev, t + 10, cfg);
+                auto gc = guest.tick(makeSample(t + 15, gs, gs > 0, pG, pH, true), cfg);
+                if (gc.applyStars && (gc.targetStars > 0 || t - clearFrom >= lagMs)) gs = gc.targetStars;
+                for (const auto& ev : gc.outgoing) host.onEvent(ev, t + 20, cfg);
+            }
+            CHECK(escapes == 1 && joins == 1);
+            CHECK(hs == 0 && gs == 0);
+            // Afterwards the guest's next crime is shared as before.
+            guest.tick(makeSample(90100, 0, false, pG, pH, true), cfg);
+            auto gc = guest.tick(makeSample(90200, 2, true, pG, pH, true), cfg);
+            CHECK(!gc.outgoing.empty() && gc.outgoing[0].op == WantedOp::CrimeReport && gc.outgoing[0].stars == 2);
+        }
+    }
 }

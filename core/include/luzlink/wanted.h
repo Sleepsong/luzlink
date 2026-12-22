@@ -137,6 +137,8 @@ public:
     static constexpr uint32_t kBringHeatCooldownMs = 2000;
     static constexpr uint32_t kDecoupleCooldownMs = 5000;
     static constexpr uint32_t kGuestReapplyMs = 1200;
+    static constexpr uint32_t kClearHoldMs = 1500;     // after a joint escape, left-over stars are no new chase
+    static constexpr uint32_t kClearGiveUpMs = 8000;   // guest: stars that no clear takes away are its own again
 
     explicit WantedSync(bool host = true) : host_(host) {}
 
@@ -172,6 +174,11 @@ private:
     uint8_t lastLocalStars_ = 0;
     uint8_t authStars_ = 0;
     bool peerSpotted_ = false;
+
+    // Joint escape: the stars that went with it, until the game no longer shows them.
+    bool clearHold_ = false;
+    uint32_t clearedAt_ = 0;
+    uint8_t clearedStars_ = 0;
 
     // Host policy mirrored to guest.
     bool haveHostPolicy_ = false;

@@ -63,6 +63,8 @@ struct PopulationConfig {
     uint8_t maxAmbient = 112;         // [world] traffic_budget (0..160; 0 = interaction-only)
     float enterDist = 190.f;          // [world] traffic_radius (80..240 m)
     float leaveDist = 210.f;          // enterDist + 20 m hysteresis (<= 265 m)
+    float carRange = 280.f;           // [world] traffic_car_radius (enterDist..320 m): moving cars, seen from farther off
+    float carLeave = 305.f;           // carRange + 25 m hysteresis
     uint32_t holdEnterMs = 1000;      // sustained proximity before entering NearShared
     uint32_t holdLeaveMs = 1500;      // sustained separation before returning to SplitLocal
     uint32_t staleTimeoutMs = 4000;   // guest falls back to local traffic if host goes silent
@@ -168,7 +170,7 @@ public:
     // Scores and selects ambient candidates that fit inside BUDGET (including vehicle occupants).
     static std::vector<size_t> selectAmbientCandidates(const std::vector<AmbientCandidate>& candidates, Vec3 hostPos,
                                                        Vec3 peerPos, uint8_t currentAmbient, uint8_t budget,
-                                                       float maxRange);
+                                                       float maxRange, float carRange = 0.f);
 
     // Selects farthest owned EntityPriority::Ambient entries to release when ambient count > TARGETBUDGET.
     static std::vector<NetId> selectAmbientTrim(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
@@ -186,7 +188,11 @@ public:
     // Ambient entries to give up: all that are out of range of both players, then, when moving cars wait for NEEDED
     // slots, the farthest still ones above stillLimit().
     static std::vector<NetId> selectAmbientYield(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos, uint8_t budget,
-                                                 uint16_t needed, float maxRange);
+                                                 uint16_t needed, float maxRange, float carRange = 0.f);
+
+    // Order in which the partner's copies are made: a car on the move is on us soon, so it comes before what
+    // stands or walks at the same distance.
+    static float spawnUrgency(const SharedThing& s, float distM);
 
     // Host tick: updates hysteresis, congestion budget, and builds a PopulationState when due (edge or 1 Hz).
     // Returns true when OUTSTATE should be transmitted on Msg::Population (StateKey 10, Channel::World).
