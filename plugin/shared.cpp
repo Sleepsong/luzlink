@@ -449,6 +449,8 @@ void SharedWorld::load(const std::wstring& iniPath) {
     cfg_.missions = iniInt(iniPath, L"entities", L"missions", 1) != 0;
     cfg_.pedHandoff = iniInt(iniPath, L"entities", L"ped_handoff", 1) != 0;
     cfg_.appearance = iniInt(iniPath, L"entities", L"appearance", 1) != 0;
+    // Paint and parts of vehicles have nothing to do with the clothes that crash the game: their own switch.
+    vehicleLooks_ = cfg_.appearance || iniInt(iniPath, L"entities", L"vehicle_looks", 1) != 0;
     cfg_.probe = iniInt(iniPath, L"entities", L"probe", 0) != 0;
     const auto& b = bridge();
     char line[192];
@@ -563,7 +565,7 @@ Description SharedWorld::readDescription(Entity e, Thing kind, bool mission, boo
     if (mission) d.flags |= kDescMission;
     if (kind == Thing::Object || kind == Thing::Pickup) {
         d.colour = static_cast<uint16_t>(std::clamp(OBJECT::GET_OBJECT_TINT_INDEX(e), 0, 31));
-    } else if (kind == Thing::Vehicle && cfg_.appearance && allowHeavy) {
+    } else if (kind == Thing::Vehicle && vehicleLooks_ && allowHeavy) {
         readVehMods(e, d.modItems, d.baseItem, d.presetHash);
         float dirt = 0.f;
         if (ecs::readVehicleDirtLevelSafe(e, dirt) && std::isfinite(dirt))
@@ -594,7 +596,7 @@ bool SharedWorld::applyDescription(Entity e, const Description& d, std::string* 
         if (methodOut) *methodOut = "tint";
         return true;
     }
-    if (!cfg_.appearance) {
+    if (d.kind == Thing::Vehicle ? !vehicleLooks_ : !cfg_.appearance) {
         if (methodOut) *methodOut = "appearance-off";
         return true;
     }
@@ -1376,7 +1378,8 @@ NetId SharedWorld::adoptCore(Entity e, Thing kind, uint32_t now, EntityPriority 
         b.wasAlive = (kind == Thing::Ped) && ((f.pedFlags & kPedFlagDead) == 0);
         b.appliedDescVersion = 1;
         const bool isDeferredHeavy =
-            !allowHeavyDesc && cfg_.appearance && (kind == Thing::Vehicle || (kind == Thing::Ped && !(d.flags & kDescAnimal)));
+            !allowHeavyDesc && ((kind == Thing::Vehicle && vehicleLooks_) ||
+                                (kind == Thing::Ped && cfg_.appearance && !(d.flags & kDescAnimal)));
         b.needsFullDesc = isDeferredHeavy;
         b.nextDescPoll = isDeferredHeavy ? now : (now + 2000u + stagger);
         bindings_[id] = b;
@@ -1418,9 +1421,10 @@ void SharedWorld::release(Binding& b, bool remoteGone) {
         const bool keep = exists(b.ref) && (b.ref == playerCar() ||
                                             (ENTITY::IS_ENTITY_A_VEHICLE(b.ref) && standsOn(activeLocalPed(), b.ref)));
         if (keep) {
-            if (b.created) entityUntrack(b.ref);
+            // Not handed back to the game yet, which with traffic turned down here takes it away at once.
             ENTITY::SET_ENTITY_INVINCIBLE(b.ref, FALSE);
-            ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&b.ref));
+            leftBehind_.push_back({b.ref, b.created});
+            logLine("LuzLink: a car of the partner's is gone there, but you are on it: it stays");
         } else if (b.created) {
             deleteEntity(b.ref);
         } else if (b.handedAway && exists(b.ref)) {
@@ -2094,6 +2098,7 @@ void SharedWorld::reset(bool host, bool reconnect) {
     lastApplyDescAt_ = 0;
     tickCounter_ = 0;
     swissScanner_.reset();
+    remade_.clear();
     motion_.clear();
     if (!reconnect) {
         spawnFailures_ = 0;
@@ -2144,6 +2149,15 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
     const Entity secondary = lf.valid ? lf.secondaryPed : PLAYER::VI_GET_SECONDARY_PLAYER_PED();
     const Vec3 peerPos = peer ? peer->pos : Vec3{};
     ++tickCounter_;
+    // Cars that stayed only because this player was on them: gone once the player is well away.
+    if (!leftBehind_.empty() && tickCounter_ % 16 == 0) {
+        std::erase_if(leftBehind_, [&](std::pair<Entity, bool>& e) {
+            if (!exists(e.first) || idOf(e.first) != 0) return true;
+            if (e.first == car || length(position(e.first) - here) < 60.f) return false;
+            deleteEntity(e.first);
+            return true;
+        });
+    }
 
     // Advance 1/16 slice of lock-free Entity Swiss-Table world scanner (~0.04 ms, 0 spinlock natives, no 32-entity cap).
     if (!suspended && ecs::buildSupported()) {
@@ -2484,10 +2498,13 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         ++trafficLines_;
         unsigned cars = 0, moving = 0, here2 = 0, waiting = 0, peds = 0;
         float farthest = 0.f;
-        unsigned empty = 0;
+        unsigned empty = 0, pedsHere = 0;
         for (const auto& [id, s] : sync_.items()) {
             if (s.mine != host_) continue;
-            if (s.desc.kind == Thing::Ped) ++peds;
+            if (s.desc.kind == Thing::Ped) {
+                ++peds;
+                if (const auto pit = bindings_.find(id); pit != bindings_.end() && pit->second.ref.valid()) ++pedsHere;
+            }
             if (s.desc.kind != Thing::Vehicle) continue;
             ++cars;
             if (length(s.frame.vel) > 1.f) {
@@ -2514,11 +2531,11 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
                           "failed; found %u+%u cars, %u odd, %u move (%u the host's, closest other %u m); kept: %u mission, "
-                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m; %u drive without a driver; people made anew %u, shown again %u",
+                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m; %u drive without a driver; people here %u, made anew %u, shown again %u; models too slow %u",
                           cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
                           unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
                           t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest, empty,
-                          revived_, unhidden_);
+                          pedsHere, revived_, unhidden_, modelFailures_);
         }
         logLine(line);
     }
@@ -2547,7 +2564,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             float dist = 0.f;
         };
         std::vector<SpawnCand> spawnQueue;
-        int activeAsync = 0;
+        int activeAsync = 0, activePeds = 0;  // on their way: all, and people
         for (const auto& [id, s] : sync_.items()) {
             if (s.mine || !s.visible) {
                 // Hidden or taken over while its copy was still on the way: nobody would ever poll that task.
@@ -2591,6 +2608,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                         ++spawnFailures_;
                     } else {
                         ++activeAsync;
+                        if (s.desc.kind == Thing::Ped) ++activePeds;
                     }
                     continue;
                 }
@@ -2613,12 +2631,11 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             if (a.prio != c.prio) return a.prio > c.prio;
             return a.dist < c.dist;
         });
-        int startedThisTick = 0;
+        int startedThisTick = 0, loading = 0;
         bool spawned = false;
         for (const SpawnCand& sc : spawnQueue) {
             if (hasAsyncSpawn) {
-                const int maxActive = (sc.prio >= EntityPriority::Interacted) ? 14 : 8;
-                if (activeAsync >= maxActive || startedThisTick >= 6) break;
+                if (startedThisTick >= 6) break;
             } else if (spawned) {
                 break;
             }
@@ -2630,10 +2647,22 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 ++spawnFailures_;
                 continue;
             }
+            if (hasAsyncSpawn) {
+                // People and cars each have their own places, or a street full of cars keeps the pavement empty.
+                const bool ped = s->desc.kind == Thing::Ped;
+                const int busy = ped ? activePeds : activeAsync - activePeds;
+                if (busy >= (sc.prio >= EntityPriority::Interacted ? 14 : 10)) continue;
+            }
+            // A limited number of models at a time, the most urgent first; what is loaded already goes ahead.
+            if (loading >= 32 && !modelReady(s->desc.model)) continue;
             const WarmState ws = prewarmModel64(s->desc.model, now);
-            if (ws == WarmState::Loading) continue;
+            if (ws == WarmState::Loading) {
+                ++loading;
+                continue;
+            }
             if (ws == WarmState::Failed) {
-                b.retry = now + 5000;
+                b.retry = now + 2000;
+                ++modelFailures_;
                 ++spawnFailures_;
                 continue;
             }
@@ -2649,6 +2678,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     b.spawnTask = tId;
                     b.spawnModel = s->desc.model;
                     ++activeAsync;
+                    if (s->desc.kind == Thing::Ped) ++activePeds;
                     ++startedThisTick;
                 } else {
                     b.retry = now + 2000;
@@ -2675,7 +2705,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         auto cbit = bindings_.find(carId);
         if (cs && cs->mine && cbit != bindings_.end() && cbit->second.ref.valid() && exists(cbit->second.ref)) {
             auto& cb = cbit->second;
-            const bool pollVeh = vehLiveAppearance_ && cfg_.appearance;
+            const bool pollVeh = vehLiveAppearance_ && vehicleLooks_;
             const bool due = cb.needsFullDesc || !cb.nextDescPoll || timeDiff(now, cb.nextDescPoll) >= 0;
             const bool heavyOk = perf ? perf->allowHeavyDescTimed(scanRanThisTick && !cb.needsFullDesc, now, lastHeavyDescAt_, 400u)
                                       : ((!scanRanThisTick || cb.needsFullDesc) && (!lastHeavyDescAt_ || timeDiff(now, lastHeavyDescAt_) >= 400));
@@ -2801,7 +2831,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             const bool allowPeriodicVeh = kind == Thing::Vehicle && vehLiveAppearance_ && !isAmbient && !isPlayerVeh;
             const uint32_t pollPeriodMs = 4000u;
             const bool wantHeavyDesc =
-                cfg_.appearance &&
+                (kind == Thing::Vehicle ? vehicleLooks_ : cfg_.appearance) &&
                 (b.needsFullDesc ||
                  (allowPeriodicVeh && (!b.nextDescPoll || timeDiff(now, b.nextDescPoll) >= 0)));
             const bool isPriority = s.priority >= EntityPriority::Interacted;
@@ -2958,7 +2988,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 }
             } else if (!b.deadCopySince) {
                 b.deadCopySince = now ? now : 1u;
-            } else if (timeDiff(now, b.deadCopySince) >= 1500) {
+            } else if (timeDiff(now, b.deadCopySince) >= 1500 && remade_[id] < 2) {
+                ++remade_[id];  // twice at most: better one lying there than one that comes and goes
                 dropSpawn(b);
                 indexUnbind(b.ref);
                 deleteEntity(b.ref);

@@ -447,4 +447,27 @@ static void testVehicleDetails() {
         const std::string row = TrafficLog::csvRow(guestLog.latest());
         CHECK(std::count(hdr.begin(), hdr.end(), ',') == std::count(row.begin(), row.end(), ','));
     }
+
+    // A copy made after its damage came in gets all of it, and a damaged car repeats itself in case a packet was lost.
+    {
+        VehicleDetailSync owner, guest;
+        VehicleDetailState st;
+        st.netId = 77;
+        st.timeMs = 1000;
+        st.engineHp = 600;
+        st.bodyHp = 500;
+        st.windowBrokenMask = 1;
+        VehicleApplyCommand cmd;
+        CHECK(!guest.reapply(77, 1000, cmd));
+        CHECK(guest.onRemoteDetail(st, false, 1000, cmd));
+        CHECK(guest.reapply(77, 9000, cmd));
+        CHECK(cmd.applyHealth && cmd.engineHp == 600 && cmd.smashWindowMask == 1);
+
+        std::vector<VehicleDetailAction> acts;
+        VehicleDetailState out;
+        CHECK(owner.observeOwned(st, 1000, false, acts, &out));
+        CHECK(!owner.observeOwned(st, 2000, false, acts, &out));
+        CHECK(owner.observeOwned(st, 5200, false, acts, &out));
+        CHECK(vehicleDetailKey(1) != vehicleDetailKey(2));
+    }
 }

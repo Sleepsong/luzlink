@@ -13,6 +13,8 @@
 namespace luzlink {
 
 constexpr uint32_t kStateKeyVehicleDetail = 7;
+// One waiting state per car: with one for all, the car sent last replaced the damage of the others.
+constexpr uint32_t vehicleDetailKey(uint16_t netId) { return 0x20000u | netId; }
 
 // S4.7 vehicle categories (classified via 64-bit IS_THIS_MODEL_A_* natives in the plugin).
 enum class VehicleKind : uint8_t {
@@ -232,6 +234,8 @@ public:
                        std::vector<VehicleDetailAction>& outReports);
 
     // Processes an incoming Msg::VehicleDetail state for a remote-owned vehicle.
+    // The copy of a car was made (again): everything known about it, as if it came in now.
+    bool reapply(NetId netId, uint32_t now, VehicleApplyCommand& outApply);
     bool onRemoteDetail(const VehicleDetailState& st, bool isLocalOwner, uint32_t now, VehicleApplyCommand& outApply);
 
     // Processes an incoming Ev::VehicleAction sub-tag 8..14. If isLocalOwner && !fromOwner, validates and adopts

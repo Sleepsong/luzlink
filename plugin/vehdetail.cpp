@@ -121,6 +121,8 @@ void VehicleDetailController::reset() {
     rrCursor_ = 0;
     attackUntil_ = 0;
     attacking_ = false;
+    seenRefs_.clear();
+    closeIds_.clear();
 }
 
 void VehicleDetailController::setDamage(bool on, const std::wstring& iniPath) {
@@ -393,22 +395,51 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
             if (!e.mine) configureCopyVulnerability(e.ref, classifyModel(e.model), attacking);
     }
 
+    // A copy that was made after the damage came in, or made again: put the damage on it.
+    for (const auto& e : list) {
+        if (e.mine) {
+            seenRefs_.erase(e.id);
+            continue;
+        }
+        auto [it, fresh] = seenRefs_.try_emplace(e.id, e.ref);
+        if (!fresh && it->second == e.ref) continue;
+        it->second = e.ref;
+        VehicleApplyCommand cmd;
+        if (sync_.reapply(e.id, now, cmd)) applyCommand(e.ref, classifyModel(e.model), cmd);
+    }
+    if (seenRefs_.size() > 2048) seenRefs_.clear();
+
+    // The cars around this player first: there the damage is seen, and with a hundred cars the round takes seconds.
+    if (exists(me)) {
+        const Vec3 here = fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE));
+        std::vector<std::pair<float, const Entry*>> close;
+        for (const auto& e : list) {
+            if (!e.mine || e.id == myCarId) continue;
+            const float d = length(fromGame(ENTITY::GET_ENTITY_COORDS(e.ref, FALSE)) - here);
+            if (d <= 40.f) close.push_back({d, &e});
+        }
+        std::sort(close.begin(), close.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        closeIds_.clear();
+        for (size_t i = 0; i < close.size() && i < 5; ++i) closeIds_.push_back(close[i].second->id);
+    }
+
     // Always inspect the player's own car + up to 4 other vehicles round-robin to stay well under 0.2 ms/tick.
     auto processOne = [&](const Entry& e, bool priority) {
         const VehicleKind kind = classifyModel(e.model);
-        const VehicleDetailState sample = readSample(e.ref, e.id, kind, now);
         if (e.mine) {
+            const VehicleDetailState sample = readSample(e.ref, e.id, kind, now);
             std::vector<VehicleDetailAction> acts;
             VehicleDetailState outDet;
             if (sync_.observeOwned(sample, now, priority, acts, &outDet)) {
                 Writer w;
                 encode(outDet, w);
-                link.send(w.bytes(), priorityOf(Channel::Vehicle), kStateKeyVehicleDetail);
+                link.send(w.bytes(), priorityOf(Channel::Vehicle), vehicleDetailKey(e.id));
             }
             for (const auto& a : acts) link.post(encodeEvent(a));
         } else {
             configureCopyVulnerability(e.ref, kind, attacking);
             if (!attacking || !exists(me) || !ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(e.ref, me, TRUE, TRUE)) return;
+            const VehicleDetailState sample = readSample(e.ref, e.id, kind, now);
             std::vector<VehicleDetailAction> reports;
             sync_.observeRemote(sample, now, reports);
             for (const auto& r : reports) link.post(encodeEvent(r));
@@ -417,11 +448,13 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
 
     for (const auto& e : list) {
         if (e.id == myCarId) processOne(e, true);
+        else if (std::find(closeIds_.begin(), closeIds_.end(), e.id) != closeIds_.end()) processOne(e, false);
     }
     const size_t budget = std::min<size_t>(list.size(), 4);
     for (size_t k = 0; k < budget; ++k) {
         const size_t idx = (rrCursor_ + k) % list.size();
-        if (list[idx].id == myCarId) continue;
+        if (list[idx].id == myCarId ||
+            std::find(closeIds_.begin(), closeIds_.end(), list[idx].id) != closeIds_.end()) continue;
         processOne(list[idx], false);
     }
     rrCursor_ = (rrCursor_ + budget) % list.size();

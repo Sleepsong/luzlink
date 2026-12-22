@@ -89,7 +89,7 @@ void Ghost::load(const std::wstring& home) {
     wheelGuard_ = iniInt(ini_, L"story", L"wheel", 1) != 0;
     reader_.holdCover = iniInt(ini_, L"ghost", L"cover", 0) != 0;
     puppet_.detailOptions(iniInt(ini_, L"ghost", L"crouch", 0) != 0, reader_.holdCover,
-                          iniInt(ini_, L"ghost", L"ragdoll", 0) != 0);
+                          iniInt(ini_, L"ghost", L"ragdoll", 1) != 0);
     // wake: 1 tries to bring a parked lead into the world (schedule 0, despawn, spawn; T26). Off by default: it
     // worked after a load, but with the story keeping the lead away (T28) it gave a new shell again, and it changes
     // the lead's schedule.

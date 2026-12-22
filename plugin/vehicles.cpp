@@ -70,6 +70,7 @@ void VehicleController::reset(uint32_t now) {
     swapExecTargetSeat_ = kSeatNone;
     swapExecAt_ = 0;
     swapSeatApplied_ = false;
+    contestedAt_ = 0;
 }
 
 void VehicleController::setPassengerRedirect(bool on, const std::wstring& iniPath) {
@@ -310,6 +311,31 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
                               unsigned(localVehId));
                 logLine(line);
             }
+        }
+    }
+
+    // The partner drives this car and this player has got into the driver's seat too (the figure was not in it yet, or
+    // the game let us): move over. Whoever does not own the car gives way, so never both.
+    const bool contested = !suspended && validMe && localVehId != 0 && localSeat == kSeatDriver && localMeta.known &&
+                           !localMeta.mine && !localMeta.pinned && sync_.swapPhase() == SwapPhase::Idle && peer &&
+                           peer->sharedVehicle && peer->vehicle == localVehId && peer->move == Move::Vehicle &&
+                           static_cast<int>(peer->seat) - 1 == kSeatDriver;
+    if (!contested) {
+        contestedAt_ = 0;
+    } else if (!contestedAt_) {
+        contestedAt_ = now ? now : 1u;
+    } else if (timeDiff(now, contestedAt_) >= 600) {
+        contestedAt_ = now ? now : 1u;
+        const int passengers = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(myCar), 0,
+                                          static_cast<int>(kSeatMaxPassenger));
+        for (int seat = 0; seat < passengers; ++seat) {
+            if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(myCar, seat).valid()) continue;
+            PED::SET_PED_INTO_VEHICLE(me, myCar, seat);
+            char line[128];
+            std::snprintf(line, sizeof(line), "LuzLink: both in the driver's seat of car %u: you move to seat %d",
+                          unsigned(localVehId), seat);
+            logLine(line);
+            break;
         }
     }
 

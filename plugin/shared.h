@@ -236,6 +236,10 @@ private:
         unsigned lateRiders = 0;
     };
     TrafficSeen trafficSeen_{};
+    std::unordered_map<NetId, uint8_t> remade_;
+    std::vector<std::pair<Entity, bool>> leftBehind_;
+    bool vehicleLooks_ = true;       // [entities] vehicle_looks
+    unsigned modelFailures_ = 0;
     unsigned revived_ = 0, unhidden_ = 0;  // copies of people that were dead or invisible for no reason
     // Every car around: the scanner's, and those only the game's own list of nearby cars has.
     struct FoundCar {

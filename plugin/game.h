@@ -71,7 +71,8 @@ inline Vec3 activeLocalPos() {
 // Asynchronous 64-bit model prewarmer (0x9DB903CF05D701C5 REQUEST_MODEL + 0x622A2E49ED7C4747 HAS_MODEL_LOADED)
 // so spawnPed / spawnVehicle / spawnObject never stall the script fiber waiting for streaming.
 enum class WarmState : uint8_t { Loading, Ready, Failed };
-WarmState prewarmModel64(uint64_t modelKey, uint32_t nowMs, uint32_t timeoutMs = 4000);
+WarmState prewarmModel64(uint64_t modelKey, uint32_t nowMs, uint32_t timeoutMs = 10000);
+bool modelReady(uint64_t modelKey);  // only looks, requests nothing
 void tickPrewarmCleanup(uint32_t nowMs);
 void releasePrewarmedModels();
 
@@ -242,6 +243,8 @@ private:
     uint32_t sharedCarWaitAt_ = 0;
     Boarding boarding_;
     uint32_t lastWarpRetryAt_ = 0;
+    unsigned warpFails_ = 0, seatLogs_ = 0, ragLogs_ = 0;
+    uint32_t seatBlockedAt_ = 0, ragAt_ = 0;
     bool seated_ = false;
     int seatedSeat_ = -2;
     Vec3 lastTarget_{};

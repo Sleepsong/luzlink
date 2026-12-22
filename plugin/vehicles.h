@@ -81,6 +81,7 @@ private:
     int8_t swapExecTargetSeat_ = kSeatNone;
     uint32_t swapExecAt_ = 0;
     bool swapSeatApplied_ = false;
+    uint32_t contestedAt_ = 0;  // since when both sit at the wheel
 };
 
 }  // namespace luzlink::game

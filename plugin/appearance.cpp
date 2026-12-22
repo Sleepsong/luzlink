@@ -142,6 +142,9 @@ FallbackPendingCol g_fbPendingOutfits[16];
 // Under Wine/Proton the first way crashed the game (larp-image+0x558F1EA, its allocator) each time a partner's clothes
 // were applied. [appearance] staged=: -1 under Wine only (default), 0 never, 1 always.
 bool g_staged = false;
+// [appearance] kits=1: the exact clothes, by the calls above that crashed the game for both players. Without it only the
+// outfit as a whole is put on, by a call that does not load anything on the side.
+bool g_kits = false;
 int g_stagedLogs = 0;
 constexpr uint64_t kStagedLoadMs = 10000;  // how long the clothes may take to load
 constexpr uint64_t kStagedHoldMs = 1500;   // how long the collection is kept after they are put on
@@ -341,7 +344,7 @@ bool applyPedOutfitKitsBridge(Entity ped, uint32_t baseOutfitHash, const std::ve
                               std::string* methodOut) {
     if (!ped.valid() || !ENTITY::DOES_ENTITY_EXIST(ped)) return false;
     if (baseOutfitHash == 0 && kits.empty()) return false;
-    if (!kits.empty()) {
+    if (g_kits && !kits.empty()) {
         if (applyKits(ped, baseOutfitHash, kits, 0)) {
             if (methodOut) *methodOut = baseOutfitHash ? "collection+base" : "collection";
             return true;
@@ -351,7 +354,7 @@ bool applyPedOutfitKitsBridge(Entity ped, uint32_t baseOutfitHash, const std::ve
             return true;
         }
     }
-    if (baseOutfitHash != 0 && applyKits(ped, baseOutfitHash, {}, 0)) {
+    if (g_kits && baseOutfitHash != 0 && applyKits(ped, baseOutfitHash, {}, 0)) {
         if (methodOut) *methodOut = "base-via-collection";
         return true;
     }
@@ -377,10 +380,11 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     cfg_.probe = iniInt(iniPath, L"appearance", L"probe", 1) != 0;
     const int staged = iniInt(iniPath, L"appearance", L"staged", -1);
     g_staged = staged < 0 ? GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr : staged != 0;
+    g_kits = iniInt(iniPath, L"appearance", L"kits", 0) != 0;
     const auto& b = bridge();
-    char msg[160];
-    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d staged=%d bridge=%s",
-                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0, g_staged ? 1 : 0,
+    char msg[176];
+    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d staged=%d kits=%d bridge=%s",
+                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0, g_staged ? 1 : 0, g_kits ? 1 : 0,
                   (b.getKits && b.applyKits) ? "LuzHook-SDK" : "direct-fallback");
     logLine(msg);
 }
@@ -530,7 +534,7 @@ bool AppearanceSync::applyOutfitToPed(Entity ped, const AppearanceState& target,
     const uint32_t primaryBase = target.outfitHash ? target.outfitHash : (target.kits.empty() ? target.perscharOutfitHash : 0u);
 
     // 1. Primary path: temporary outfit collection with explicit outfitHash + every equipped kit (clothing/hair/tattoo/jewelry/glasses).
-    if (primaryBase != 0 || !target.kits.empty()) {
+    if (g_kits && (primaryBase != 0 || !target.kits.empty())) {
         if (applyKits(ped, primaryBase, target.kits, 0)) {
             methodOut = primaryBase != 0 && !target.kits.empty() ? "collection+base"
                       : !target.kits.empty()                     ? "collection"
@@ -674,8 +678,8 @@ void AppearanceSync::tickPuppet(Entity puppetPed, uint32_t playoutMs, bool timed
             verifyPedA_ = puppetPed.a;
             verifyPedB_ = puppetPed.b;
             verifyRevision_ = target->revision;
-            verifyAtMs_ = nowMs + (g_staged ? static_cast<uint32_t>(kStagedLoadMs) + 1000u : 650u);
-            if (verifyAtMs_ == 0) verifyAtMs_ = 1u;
+            if (g_kits) verifyAtMs_ = nowMs + (g_staged ? static_cast<uint32_t>(kStagedLoadMs) + 1000u : 650u);
+            if (g_kits && verifyAtMs_ == 0) verifyAtMs_ = 1u;
         }
         if (cfg_.probe) logProbeApply(puppetPed, *target, method, outfitOk);
     }

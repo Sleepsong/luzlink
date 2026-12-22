@@ -112,7 +112,9 @@ WarmState prewarmModel64(uint64_t modelKey, uint32_t nowMs, uint32_t timeoutMs) 
 
     auto& entry = g_prewarmCache[modelKey];
     if (!entry.requested) {
-        if (g_prewarmCache.size() > 64) {
+        // Room for a whole street: with fewer places than models wanted, each request threw out another that was still
+        // loading, and none was ever ready.
+        if (g_prewarmCache.size() > 320) {
             auto oldest = g_prewarmCache.begin();
             for (auto it = g_prewarmCache.begin(); it != g_prewarmCache.end(); ++it) {
                 if (it->first != modelKey && timeDiff(it->second.lastTouchedAt, oldest->second.lastTouchedAt) < 0)
@@ -131,8 +133,18 @@ WarmState prewarmModel64(uint64_t modelKey, uint32_t nowMs, uint32_t timeoutMs) 
         return WarmState::Loading;
     }
     entry.lastTouchedAt = nowMs;
-    if (timeDiff(nowMs, entry.requestedAt) >= static_cast<int32_t>(timeoutMs)) return WarmState::Failed;
+    if (timeDiff(nowMs, entry.requestedAt) >= static_cast<int32_t>(timeoutMs)) {
+        // Forget it, so that the next try asks again. Kept, its age made every later try fail as well, and driving
+        // about left more and more models that were never made.
+        if (nativeExists(kSetModelNoLongerNeeded)) lh::invoke<void>(kSetModelNoLongerNeeded, modelKey);
+        g_prewarmCache.erase(modelKey);
+        return WarmState::Failed;
+    }
     return WarmState::Loading;
+}
+
+bool modelReady(uint64_t modelKey) {
+    return modelKey && nativeExists(kHasModelLoaded) && lh::invoke<BOOL>(kHasModelLoaded, modelKey) != FALSE;
 }
 
 void tickPrewarmCleanup(uint32_t nowMs) {
@@ -187,11 +199,13 @@ bool standsOn(Entity ped, Entity v) {
     if (!ped.valid() || !v.valid() || !ENTITY::DOES_ENTITY_EXIST(ped) || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
     const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE));
     const Vec3 car = fromGame(ENTITY::GET_ENTITY_COORDS(v, FALSE));
-    if (length(at - car) > 15.f || PED::IS_PED_IN_ANY_VEHICLE(ped, FALSE, FALSE, FALSE) ||
-        !ENTITY::IS_ENTITY_TOUCHING_ENTITY(ped, v))
-        return false;
-    // Beside a car the two centres are half a metre apart in height, on its bonnet or bed about a metre.
-    return at.z - car.z > 0.7f || PED::IS_PED_CLIMBING(ped);
+    if (length(at - car) > 15.f || PED::IS_PED_IN_ANY_VEHICLE(ped, FALSE, FALSE, FALSE)) return false;
+    // Beside a car the two centres are half a metre apart in height, on its bonnet or bed about a metre. While one
+    // climbs, jumps or stumbles up there the two do not touch, and that is no reason to take the car away.
+    const float up = at.z - car.z;
+    const bool above = up > 0.7f && up < 5.f;
+    if (lengthXY(at - car) < 3.5f && (above || PED::IS_PED_CLIMBING(ped) || PED::IS_PED_VAULTING(ped))) return true;
+    return above && ENTITY::IS_ENTITY_TOUCHING_ENTITY(ped, v);
 }
 
 bool deleteEntity(Entity& e) {
@@ -207,7 +221,20 @@ bool deleteEntity(Entity& e) {
         e = Entity{};
         return true;
     }
-    // Not ours to delete (the game checks the creating script): out of sight and released instead.
+    // Not ours to delete (the game checks the creating script): out of sight and released instead. Never a vehicle with
+    // this player close by: without collision it sinks through the ground, and whoever is on it sinks with it.
+    {
+        const Entity me = activeLocalPed();
+        if (ENTITY::IS_ENTITY_A_VEHICLE(e) && me.valid() && ENTITY::DOES_ENTITY_EXIST(me) &&
+            length(fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE))) <= 20.f) {
+            static int logs = 0;
+            if (logs < 20 && ++logs) logLine("LuzLink: a car next to you could not be removed, it stays");
+            alignas(16) Entity tmp = e;
+            ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&tmp));
+            e = Entity{};
+            return false;
+        }
+    }
     ENTITY::SET_ENTITY_VISIBLE(e, FALSE);
     ENTITY::SET_ENTITY_COLLISION(e, FALSE, FALSE, FALSE);
     // Whoever stands on it goes where it goes: with this player close by it only falls through the ground, or the
@@ -970,7 +997,7 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
 
     if ((crouching_ && s.move != Move::Duck) || (leaning_ && s.move != Move::Cover) ||
         mode != PuppetMode::Velocity || seated_ || aiming_) endPosture();
-    if (s.move != Move::Ragdoll) ragRequested_ = false;
+    if (s.move != Move::Ragdoll) ragRequested_ = false, ragAt_ = 0;
     if (!ground(s.move) || aiming_ || borrowed_ || seated_ || mode != PuppetMode::Velocity)
         poses_.stop(ped_);
     if (s.move == Move::Vehicle && veh && s.vehicle == veh->id) {
@@ -1003,6 +1030,14 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                 if (boarding_.car) TASK::CLEAR_PED_TASKS(ped_, FALSE, FALSE);
                 boarding_ = {};
                 lastWarpRetryAt_ = 0;
+                // An NPC still in the seat the partner has taken (thrown out in the partner's game only): out it goes.
+                const uint32_t bt = nowMs();
+                if (!seatBlockedAt_) seatBlockedAt_ = bt ? bt : 1u;
+                if (occupant != local && timeDiff(bt, seatBlockedAt_) >= 1000 && !PED::IS_PED_A_PLAYER(occupant)) {
+                    seatBlockedAt_ = bt ? bt : 1u;
+                    logLine("LuzLink: puppet: its seat was taken by an NPC, which gets out");
+                    TASK::CLEAR_PED_TASKS_IMMEDIATELY(occupant, FALSE, FALSE);
+                }
                 return;
             }
             const bool natural = sharedCar_ && !borrowed_ && !keep_ && !seated_ && seat >= 0;
@@ -1049,7 +1084,9 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                     const Vec3 nearDoor = carAt + Vec3{1.5f, 0.f, 0.25f};
                     ENTITY::SET_ENTITY_COORDS_NO_OFFSET(ped_, toGame(nearDoor), FALSE, FALSE, FALSE, -1.f);
                 }
-                if (ecs::canUsePedSeat(ped_)) {
+                // No canUsePedSeat here: a ped has that part only while it sits, so someone on foot was never put in,
+                // and the partner's car drove on without a driver.
+                {
                     PED::SET_PED_INTO_VEHICLE(ped_, veh_, seat);
                     const bool firstOk =
                         PED::IS_PED_IN_ANY_VEHICLE(ped_, FALSE, FALSE, FALSE) != FALSE &&
@@ -1076,6 +1113,12 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                     PED::IS_PED_IN_ANY_VEHICLE(ped_, FALSE, FALSE, FALSE) != FALSE &&
                     PED::GET_VEHICLE_PED_IS_USING(ped_, FALSE) == veh_;
                 if (!inVehNow) {
+                    if (++warpFails_ == 5 || warpFails_ == 40) {
+                        char b[160];
+                        std::snprintf(b, sizeof(b), "LuzLink: puppet: not in seat %d of car %u after %u tries", seat,
+                                      unsigned(s.vehicle), warpFails_);
+                        logLine(b);
+                    }
                     lastWarpRetryAt_ = bNow ? bNow : 1u;
                     boarding_ = {natural ? static_cast<NetId>(s.vehicle) : NetId{0}, seat,
                                  bNow - Boarding::kTimeoutMs};
@@ -1086,6 +1129,15 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                 }
                 lastWarpRetryAt_ = 0;
             }
+            if (seatLogs_ < 40) {
+                ++seatLogs_;
+                char b[160];
+                std::snprintf(b, sizeof(b), "LuzLink: puppet: sits in seat %d of car %u (%u failed tries)", usedSeat,
+                              unsigned(s.vehicle), warpFails_);
+                logLine(b);
+            }
+            warpFails_ = 0;
+            seatBlockedAt_ = 0;
             seated_ = true;
             seatedSeat_ = usedSeat;
         }
@@ -1155,15 +1207,26 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             const bool water = s.move == Move::Swim || s.move == Move::Dive;
             const bool low = s.move == Move::Duck || s.move == Move::Cover;
             const Order order = motionOrder(lastMove_, s.move);
-            // B04/B05 are explicitly enabled per installation, never by a packet.
+            // Down as long as the partner is: the game's request lasts three quarters of a second at most. In the air too,
+            // or nobody ever fell off anything.
+            if (rag && rag_ && !borrowed_ && !PED::IS_PED_RAGDOLL(ped_) && nativeExists(0x54B629567F80CD9Aull) &&
+                (!ragAt_ || timeDiff(now, ragAt_) >= 400)) {
+                if (length(miss) > 1.5f) place(ped_, s.pos, pedBias_);
+                ENTITY::SET_ENTITY_VELOCITY(ped_, toGame(s.vel));
+                ragAt_ = now ? now : 1u;
+                alignas(16) auto request = ragdollRequest();
+                const bool accepted =
+                    PED::_REQUEST_RAGDOLL_FOR_PED(ped_, reinterpret_cast<Any>(request.data())) != FALSE;
+                if (!ragRequested_ && ragLogs_ < 20) {
+                    ++ragLogs_;
+                    logLine(accepted ? "LuzLink: B05 ragdoll accepted" : "LuzLink: B05 ragdoll refused");
+                }
+                ragRequested_ = true;
+            }
+            // B04 is explicitly enabled per installation, never by a packet.
             // Defer entry if the engine still owns the ped on the first frame.
             if (!borrowed_ && !busy && !aiming_ && !leaning_ && !crouching_) {
-                if (rag && rag_ && !ragRequested_ && nativeExists(0x54B629567F80CD9Aull)) {
-                    ragRequested_ = true;
-                    alignas(16) auto request = ragdollRequest();
-                    const bool accepted = PED::_REQUEST_RAGDOLL_FOR_PED(ped_, reinterpret_cast<Any>(request.data())) != FALSE;
-                    logLine(accepted ? "LuzLink: B05 ragdoll accepted" : "LuzLink: B05 ragdoll refused");
-                } else if (s.move == Move::Duck && crouch_ && nativeExists(0x19790927DA74AB5Dull)) {
+                if (s.move == Move::Duck && crouch_ && nativeExists(0x19790927DA74AB5Dull)) {
                     TASK::TASK_SET_CROUCH_MOVEMENT(ped_, 1, TRUE);
                     crouching_ = true;
                 } else if (s.move == Move::Cover && cover_ && nativeExists(0x941E0131BE8DC6C1ull)) {

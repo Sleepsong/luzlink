@@ -51,6 +51,8 @@ private:
     uint32_t nextPollAt_ = 0;
     uint32_t nextPruneAt_ = 0;
     size_t rrCursor_ = 0;
+    std::unordered_map<NetId, Entity> seenRefs_;  // the copy each damage state was put on
+    std::vector<NetId> closeIds_;
     uint32_t attackUntil_ = 0;
     bool attacking_ = false;
 };

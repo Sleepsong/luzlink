@@ -393,7 +393,11 @@ bool VehicleDetailSync::observeOwned(const VehicleDetailState& rawSample, uint32
     const bool changed = first || detailSignificantlyChanged(prev, s, cfg_.hpChangeThreshold);
     const int32_t sinceLast = first ? 100000 : timeDiff(now, tr.lastSentAtMs);
     const bool dueChange = changed && sinceLast >= static_cast<int32_t>(cfg_.detailMinMs);
-    const bool dueBeat = priorityActive && sinceLast >= static_cast<int32_t>(cfg_.detailHeartbeatMs);
+    // A damaged car says so again now and then: a single lost packet must not leave it whole for the partner.
+    const bool damaged = cfg_.damage && (s.engineHp < 950 || s.bodyHp < 950 || s.tyreBurstMask || s.windowBrokenMask ||
+                                         s.doorBrokenMask);
+    const bool dueBeat = (priorityActive && sinceLast >= static_cast<int32_t>(cfg_.detailHeartbeatMs)) ||
+                         (damaged && sinceLast >= 4000);
 
     tr.owned = s;
     tr.hasOwned = true;
@@ -491,6 +495,15 @@ void VehicleDetailSync::observeRemote(const VehicleDetailState& rawCopy, uint32_
         tr.lastReportAtMs = now;
         tr.hasLastReport = true;
     }
+}
+
+bool VehicleDetailSync::reapply(NetId netId, uint32_t now, VehicleApplyCommand& outApply) {
+    outApply = VehicleApplyCommand{};
+    const auto it = tracks_.find(netId);
+    if (it == tracks_.end() || !it->second.hasApplied) return false;
+    const VehicleDetailState known = it->second.applied;
+    it->second.hasApplied = false;
+    return onRemoteDetail(known, false, now, outApply);
 }
 
 bool VehicleDetailSync::onRemoteDetail(const VehicleDetailState& raw, bool isLocalOwner, uint32_t now,
