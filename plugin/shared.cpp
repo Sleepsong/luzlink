@@ -675,7 +675,15 @@ EntityFrame SharedWorld::readFrame(Entity e, Thing kind, uint32_t now, bool full
             return f;
         }
         const bool inVeh = PED::IS_PED_IN_ANY_VEHICLE(e, FALSE, FALSE, FALSE) != FALSE;
-        if (PED::IS_PED_DEAD_OR_DYING(e, TRUE)) f.pedFlags |= kPedFlagDead;
+        bool dead = PED::IS_PED_DEAD_OR_DYING(e, TRUE) != FALSE;
+        if (lightweightAmbient && cache) {
+            // A single look may say so of someone the game is only just putting on the road: the partner's copy would
+            // be killed for it.
+            const bool twice = dead && cache->deadSeen;
+            cache->deadSeen = dead;
+            dead = twice;
+        }
+        if (dead) f.pedFlags |= kPedFlagDead;
         if (PED::IS_PED_RAGDOLL(e)) f.pedFlags |= kPedFlagRagdoll;
         if (lightweightAmbient) {
             // Avoid 14-native movementOf() on ambient traffic pedestrians; ground gait is refined from computed velocity.
@@ -752,9 +760,16 @@ void SharedWorld::followEntity(Entity e, Thing kind, const Description& desc, co
                     const Entity occupant = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, f.seat);
                     if (!occupant.valid() || occupant == e) PED::SET_PED_INTO_VEHICLE(e, car, f.seat);
                 }
+                if ((b.killedConfirmed || (f.pedFlags & kPedFlagDead)) && !b.deadApplied) {
+                    ENTITY::SET_ENTITY_INVINCIBLE(e, FALSE);
+                    ENTITY::SET_ENTITY_HEALTH(e, 0, Entity{}, FALSE, FALSE);
+                    b.deadApplied = true;
+                }
                 b.lastGait = Move::Vehicle;
                 return;
             }
+            // The car is still on its way: wait for it, do not run along the road at its speed.
+            if (const auto* cs = sync_.find(f.vehicleId); cs && cs->visible && !cs->mine) return;
         }
         // Exited vehicle: detach immediately if still seated.
         if (PED::IS_PED_IN_ANY_VEHICLE(e, FALSE, FALSE, FALSE)) {
@@ -1599,15 +1614,30 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
             return Rider::Player;
         const uint64_t m = modelOfFast(occ);
         if (m == kLeadA || m == kLeadB) return Rider::Player;
-        return idOf(occ) != 0 || ENTITY::IS_ENTITY_A_MISSION_ENTITY(occ) ? Rider::Leave : Rider::Take;
+        return idOf(occ) != 0 || ENTITY::IS_ENTITY_A_MISSION_ENTITY(occ) || PED::IS_PED_DEAD_OR_DYING(occ, TRUE)
+                   ? Rider::Leave : Rider::Take;
     };
+    // The game puts many drivers into their cars only after these are shared: take them in then.
+    std::vector<Entity> lateRiders;
     if (ambPhase == 0) {
         const auto found = findCars(me, car, here, peerPos, now);
         // Every moving car each time, then the others that are not shared yet, the closest first.
         int looked = 0;
         for (const FoundCar& f : found) {
             const Entity v = f.ref;
-            if (idOf(v)) continue;
+            if (const NetId vid = idOf(v)) {
+                const auto* s = sync_.find(vid);
+                if (!s || !s->mine || s->priority != EntityPriority::Ambient || lateRiders.size() >= 12 || !exists(v))
+                    continue;
+                // The driver's seat of a moving car is looked at itself, what is known of the others may be old.
+                for (int seat = -1; seat < 3; ++seat) {
+                    if (!(s->frame.seats & (1u << (seat + 1))) && !(seat == -1 && f.moving)) continue;
+                    const Entity occ = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, seat);
+                    if (occ.valid() && idOf(occ) == 0 && exists(occ) && riderOf(occ) == Rider::Take)
+                        lateRiders.push_back(occ);
+                }
+                continue;
+            }
             if (!f.moving) {
                 if (looked >= kMaxAmbientInspect) break;
                 if (length(f.pos - here) > pop_.config().enterDist) continue;
@@ -1736,6 +1766,7 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
             if (c.kind == Thing::Vehicle && c.moving && length(c.pos - here) <= pop_.config().carRange)
                 needed = static_cast<uint16_t>(needed + 1u + std::min<uint8_t>(c.occupants, 4u));
         }
+        needed = static_cast<uint16_t>(needed + lateRiders.size());
         needed = std::min<uint16_t>(needed, 24u);
         const auto yieldIds = PopulationController::selectAmbientYield(sync_, here, peerPos, budget, needed,
                                                                        pop_.config().leaveDist, pop_.config().carLeave);
@@ -1794,6 +1825,13 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
         }
         cands.swap(keptCands);
         refs.swap(keptRefs);
+    }
+    for (const Entity occ : lateRiders) {
+        if (sync_.ambientCount(true) >= budget || adoptionsThisTick >= maxAdoptions) break;
+        if (adoptCore(occ, Thing::Ped, now, EntityPriority::Ambient, false, nullptr, false)) {
+            ++adoptionsThisTick;
+            ++trafficSeen_.lateRiders;
+        }
     }
     const uint16_t curAmbient = sync_.ambientCount(true);
     if (curAmbient >= budget) return;
@@ -2446,12 +2484,16 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         ++trafficLines_;
         unsigned cars = 0, moving = 0, here2 = 0, waiting = 0, peds = 0;
         float farthest = 0.f;
+        unsigned empty = 0;
         for (const auto& [id, s] : sync_.items()) {
             if (s.mine != host_) continue;
             if (s.desc.kind == Thing::Ped) ++peds;
             if (s.desc.kind != Thing::Vehicle) continue;
             ++cars;
-            if (length(s.frame.vel) > 1.f) ++moving;
+            if (length(s.frame.vel) > 1.f) {
+                ++moving;
+                if (!(s.frame.seats & 1u)) ++empty;
+            }
             const auto it = bindings_.find(id);
             if (it != bindings_.end() && it->second.ref.valid()) {
                 ++here2;
@@ -2460,22 +2502,23 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             else ++waiting;
         }
         const auto& t = trafficSeen_;
-        char line[384];
+        char line[512];
         if (host_) {
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: sharing %u cars (%u moving), %u people; found %u+%u cars, %u odd, %u move "
                           "(%u shared, closest other %u m); offered %u (%u by own speed, %u driverless), left out: %u "
-                          "mission, %u type, %u player; %u ids used",
+                          "mission, %u type, %u player; %u drive without a driver, %u joined late; %u ids used",
                           cars, moving, peds, t.scanned, t.extra, unsigned(swissScanner_.odd()), t.moving, t.movingShared,
-                          t.closest, t.offered, t.ownSpeed, t.noDriver, t.mission, t.unknownType, t.player, sync_.idsUsed());
+                          t.closest, t.offered, t.ownSpeed, t.noDriver, t.mission, t.unknownType, t.player, empty, t.lateRiders, sync_.idsUsed());
         } else {
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
                           "failed; found %u+%u cars, %u odd, %u move (%u the host's, closest other %u m); kept: %u mission, "
-                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m",
+                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m; %u drive without a driver; people made anew %u, shown again %u",
                           cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
                           unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
-                          t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest);
+                          t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest, empty,
+                          revived_, unhidden_);
         }
         logLine(line);
     }
@@ -2551,6 +2594,11 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     }
                     continue;
                 }
+            }
+            // Someone in a car comes after the car.
+            if (s.desc.kind == Thing::Ped && (s.frame.pedFlags & kPedFlagInVehicle) && s.frame.vehicleId != 0) {
+                const auto* cs = sync_.find(s.frame.vehicleId);
+                if (cs && !cs->mine && cs->visible && !exists(entityOf(s.frame.vehicleId))) continue;
             }
             const bool isMission = (s.desc.flags & kDescMission) != 0;
             const float baseSpawnLimit = std::max(EntitySync::kLeave, cfg_.leaveDist);
@@ -2895,6 +2943,31 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             STREAMING::REQUEST_COLLISION_AT_COORD(toGame(f.pos));
         }
         if (!b.ref.valid()) continue;
+
+        // A copy that died or went invisible although the partner's person is well stays that way: the game does not
+        // bring it back. Make it anew.
+        if (kind == Thing::Ped && b.created && !b.killedConfirmed && !(f.pedFlags & kPedFlagDead) &&
+            (!b.nextCopyCheck || timeDiff(now, b.nextCopyCheck) >= 0) && exists(b.ref)) {
+            b.nextCopyCheck = now + 500u + (static_cast<uint32_t>(id) * 13u) % 100u;
+            if (!PED::IS_PED_DEAD_OR_DYING(b.ref, TRUE)) {
+                b.deadCopySince = 0;
+                if (!ENTITY::IS_ENTITY_VISIBLE(b.ref)) {
+                    ENTITY::SET_ENTITY_VISIBLE(b.ref, TRUE);
+                    ENTITY::SET_ENTITY_ALPHA(b.ref, 255, FALSE);
+                    ++unhidden_;
+                }
+            } else if (!b.deadCopySince) {
+                b.deadCopySince = now ? now : 1u;
+            } else if (timeDiff(now, b.deadCopySince) >= 1500) {
+                dropSpawn(b);
+                indexUnbind(b.ref);
+                deleteEntity(b.ref);
+                b = {};
+                b.retry = now + 1000;
+                ++revived_;
+                continue;
+            }
+        }
 
         // Transition into remote follower mode (also protects ex-local native entities handed away!).
         if (!b.following) {

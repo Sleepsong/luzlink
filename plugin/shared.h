@@ -147,6 +147,9 @@ private:
         uint32_t nextValidate = 0;
         int8_t maxPassengers = -1;
         bool isAnimal = false;
+        bool deadSeen = false;           // owned ambient ped: looked dead at the last read too
+        uint32_t nextCopyCheck = 0;      // copy of a ped: dead or invisible although the partner's is not?
+        uint32_t deadCopySince = 0;
         AsyncGive combatGive;
         uint32_t lastCombatWeapon = 0;
         uint32_t nextWeaponSyncMs = 0;
@@ -230,8 +233,10 @@ private:
     struct TrafficSeen {
         unsigned scanned = 0, extra = 0, moving = 0, movingShared = 0, ownSpeed = 0, noDriver = 0;
         unsigned mission = 0, unknownType = 0, player = 0, offered = 0, tooFar = 0, occupied = 0, closest = 9999;
+        unsigned lateRiders = 0;
     };
     TrafficSeen trafficSeen_{};
+    unsigned revived_ = 0, unhidden_ = 0;  // copies of people that were dead or invisible for no reason
     // Every car around: the scanner's, and those only the game's own list of nearby cars has.
     struct FoundCar {
         Entity ref{};
