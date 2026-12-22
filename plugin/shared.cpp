@@ -463,7 +463,7 @@ void SharedWorld::load(const std::wstring& iniPath) {
     cfg_.maxReliablePerTick = 16;
     PopulationConfig pcfg;
     pcfg.enabled = iniInt(iniPath, L"world", L"traffic", 1) != 0;
-    pcfg.maxAmbient = static_cast<uint8_t>(std::clamp(iniInt(iniPath, L"world", L"traffic_budget", 112), 0,
+    pcfg.maxAmbient = static_cast<uint8_t>(std::clamp(iniInt(iniPath, L"world", L"traffic_budget", 224), 0,
                                                       static_cast<int>(kMaxAmbientBudget)));
     pcfg.enterDist = static_cast<float>(std::clamp(iniInt(iniPath, L"world", L"traffic_radius", 190), 80, 240));
     pcfg.leaveDist = std::min(265.f, pcfg.enterDist + 20.f);
@@ -1539,7 +1539,7 @@ std::vector<SharedWorld::FoundCar> SharedWorld::findCars(Entity me, Entity car, 
     auto nearest = [&](const FoundCar& f) { return std::min(length(f.pos - here), length(f.pos - other)); };
     std::stable_sort(out.begin(), out.end(), [&](const FoundCar& a, const FoundCar& b) {
         if (a.moving != b.moving) return a.moving;
-        return a.moving && nearest(a) < nearest(b);
+        return nearest(a) < nearest(b);
     });
     return out;
 }
@@ -1601,16 +1601,16 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
     };
     if (ambPhase == 0) {
         const auto found = findCars(me, car, here, peerPos, now);
-        const size_t movers = static_cast<size_t>(
-            std::count_if(found.begin(), found.end(), [](const FoundCar& f) { return f.moving; }));
-        const size_t others = found.size() - movers;
-        const size_t limit = std::min<size_t>(found.size(), std::max<size_t>(kMaxAmbientInspect, std::min<size_t>(movers, 96)));
-        for (size_t step = 0; step < limit; ++step) {
-            // Every moving car each time, then the others in turn.
-            const size_t at = step < movers ? step : movers + (ambVehCursor_ + step - movers) % others;
-            const FoundCar& f = found[at];
+        // Every moving car each time, then the others that are not shared yet, the closest first.
+        int looked = 0;
+        for (const FoundCar& f : found) {
             const Entity v = f.ref;
             if (idOf(v)) continue;
+            if (!f.moving) {
+                if (looked >= kMaxAmbientInspect) break;
+                if (length(f.pos - here) > pop_.config().enterDist) continue;
+                ++looked;
+            }
             if (f.mission) {
                 ++trafficSeen_.mission;
                 continue;
@@ -1664,7 +1664,6 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
             cands.push_back(ac);
             refs.push_back(rc);
         }
-        if (others > 0 && limit > movers) ambVehCursor_ = static_cast<uint16_t>((ambVehCursor_ + limit - movers) % others);
     } else {
         if (swissScanner_.ready()) {
             const auto& hits = swissScanner_.peds();
@@ -1739,15 +1738,18 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
         const auto yieldIds = PopulationController::selectAmbientYield(sync_, here, peerPos, budget, needed,
                                                                        pop_.config().leaveDist, pop_.config().carLeave);
         uint32_t yielded = 0;
-        for (NetId id : yieldIds) {
-            if (!sync_.remove(link, id)) continue;
-            if (auto it = bindings_.find(id); it != bindings_.end()) {
-                dropSpawn(it->second);
-                indexUnbind(it->second.ref);
-                bindings_.erase(it);
+        auto giveUp = [&](const std::vector<NetId>& ids) {
+            for (NetId id : ids) {
+                if (!sync_.remove(link, id)) continue;
+                if (auto it = bindings_.find(id); it != bindings_.end()) {
+                    dropSpawn(it->second);
+                    indexUnbind(it->second.ref);
+                    bindings_.erase(it);
+                }
+                ++yielded;
             }
-            ++yielded;
-        }
+        };
+        giveUp(yieldIds);
         if (yielded > 0) pop_.noteTrimmed(yielded);
         if (yielded > 0 && pop_.config().probe) {
             char line[128];
@@ -1755,13 +1757,30 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
                           unsigned(needed));
             logLine(line);
         }
-        size_t still = 0;
+        size_t still = 0, walkers = 0;
         for (const auto& [id, s] : sync_.items()) {
             (void)id;
-            if (s.mine && s.priority == EntityPriority::Ambient && PopulationController::isStillAmbient(s)) ++still;
+            if (!s.mine || s.priority != EntityPriority::Ambient || !PopulationController::isStillAmbient(s)) continue;
+            ++still;
+            if (s.desc.kind == Thing::Ped) ++walkers;
         }
         const size_t limit = PopulationController::stillIntake(budget);
         size_t room = still < limit ? limit - still : 0;
+        if (ambPhase != 0) {
+            const size_t most = PopulationController::walkerLimit(budget);
+            room = std::min(room, walkers < most ? most - walkers : size_t{0});
+        } else {
+            // A full car park: rather the cars next to the players than those at its far end.
+            std::vector<float> waiting;
+            for (const auto& c : cands)
+                if (c.parked) waiting.push_back(std::min(length(c.pos - here), length(c.pos - peerPos)));
+            std::sort(waiting.begin(), waiting.end());
+            const auto swaps = PopulationController::selectParkedSwap(sync_, here, peerPos, waiting, room);
+            const uint32_t before = yielded;
+            giveUp(swaps);
+            pop_.noteTrimmed(yielded - before);
+            room += yielded - before;
+        }
         std::vector<AmbientCandidate> keptCands;
         std::vector<RefCandidate> keptRefs;
         for (size_t i = 0; i < cands.size(); ++i) {
@@ -2443,9 +2462,9 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: sharing %u cars (%u moving), %u people; found %u+%u cars, %u odd, %u move "
                           "(%u shared, closest other %u m); offered %u (%u by own speed, %u driverless), left out: %u "
-                          "mission, %u type, %u player",
+                          "mission, %u type, %u player; %u ids used",
                           cars, moving, peds, t.scanned, t.extra, unsigned(swissScanner_.odd()), t.moving, t.movingShared,
-                          t.closest, t.offered, t.ownSpeed, t.noDriver, t.mission, t.unknownType, t.player);
+                          t.closest, t.offered, t.ownSpeed, t.noDriver, t.mission, t.unknownType, t.player, sync_.idsUsed());
         } else {
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
@@ -2645,9 +2664,13 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             float distHere = length(bit->second.pos - here);
             if (peer) distHere = std::min(distHere, length(bit->second.pos - peerPos));
             const bool rolling = s.desc.kind == Thing::Vehicle && length(bit->second.lastFrame.vel) > 1.f;
-            const uint32_t periodMs =
+            uint32_t periodMs =
                 perf ? perf->samplePeriodMs(s.priority, false, distHere, rolling)
                      : (s.priority == EntityPriority::Ambient ? (distHere > 75.f ? 350u : 220u) : 85u);
+            // Parked cars are many and stay where they are: leave the reads to what moves.
+            if (s.priority == EntityPriority::Ambient && s.desc.kind == Thing::Vehicle && distHere > 30.f &&
+                PopulationController::isStillAmbient(s))
+                periodMs *= 2u;
             if (!bit->second.sampled || (now - bit->second.sampled) >= periodMs) {
                 slicedIds[slicedCount++] = id;
                 sampleCursor_ = id;

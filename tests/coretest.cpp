@@ -2794,12 +2794,12 @@ static void testHighDensitySharedPerf() {
     // 1. Capacity constants & defaults: 112 default / 160 max ambient, 512 entities/side, 190 m radius.
     {
         CHECK(EntitySync::kPerSide == 512u);
-        CHECK(kMaxAmbientBudget == 160u);
+        CHECK(kMaxAmbientBudget == 240u);
         PopulationConfig def{};
-        CHECK(def.maxAmbient == 112u && def.enterDist == 190.f && def.leaveDist == 210.f);
+        CHECK(def.maxAmbient == 224u && def.enterDist == 190.f && def.leaveDist == 210.f);
         PopulationController pop;
         pop.configure(def);
-        CHECK(pop.effectiveBudget(1.f, false, 0) == 112u);
+        CHECK(pop.effectiveBudget(1.f, false, 0) == 224u);
         PopulationConfig hi = def;
         hi.maxAmbient = 160;
         pop.configure(hi);

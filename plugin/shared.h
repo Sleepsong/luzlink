@@ -248,7 +248,6 @@ private:
     uint16_t scanPedCursor_ = 0;
     uint16_t scanVehCursor_ = 0;
     uint16_t ambPedCursor_ = 0;
-    uint16_t ambVehCursor_ = 0;
     uint16_t guestCleanPedCursor_ = 0;
     uint16_t guestCleanVehCursor_ = 0;
     uint32_t nextCapRefresh_ = 0;

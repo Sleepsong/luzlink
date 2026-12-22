@@ -199,6 +199,7 @@ struct EntityStats {
 class EntitySync {
 public:
     static constexpr size_t kPerSide = 512;
+    uint32_t idsUsed() const { return nextId_ - 1; }  // of 0x7fff in one session; none is used twice
     static constexpr float kEnter = 140.f, kLeave = 150.f;
     explicit EntitySync(bool host = true) : host_(host) {}
 

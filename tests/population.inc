@@ -128,7 +128,7 @@ static void testPopulation() {
     {
         PopulationController pop;
         PopulationConfig cfg;
-        cfg.maxAmbient = 200;  // must clamp to kMaxAmbientBudget (160)
+        cfg.maxAmbient = 250;  // must clamp to kMaxAmbientBudget (240)
         pop.configure(cfg);
         CHECK(pop.config().maxAmbient == kMaxAmbientBudget);
 
@@ -287,6 +287,25 @@ static void testPopulation() {
         rolling.frame.seats = 1;
         standing.frame.seats = 0;
         CHECK(PopulationController::spawnUrgency(rolling, 200.f) < PopulationController::spawnUrgency(standing, 90.f));
+    }
+
+    // 4e. A full car park: nearer cars take the place of the farthest, and only while they are clearly nearer.
+    {
+        EntitySync sync(true);
+        const Vec3 h{0, 0, 0}, p{5, 0, 0};
+        EntityFrame f;
+        f.timeMs = 1000;
+        NetId ids[4]{};
+        for (int i = 0; i < 4; ++i) {
+            f.pos = {-40.f * static_cast<float>(i + 1), 0, 0};
+            ids[i] = sync.add(Description{Thing::Vehicle, 0x111, 1, 1}, f, EntityPriority::Ambient);
+        }
+        CHECK(PopulationController::selectParkedSwap(sync, h, p, {10.f, 20.f}, 2).empty());
+        const auto one = PopulationController::selectParkedSwap(sync, h, p, {10.f, 20.f}, 1);
+        CHECK(one.size() == 1 && one[0] == ids[3]);
+        CHECK(PopulationController::selectParkedSwap(sync, h, p, {10.f, 20.f, 30.f}, 0).size() == 3);
+        CHECK(PopulationController::selectParkedSwap(sync, h, p, {150.f}, 0).empty());
+        CHECK(PopulationController::walkerLimit(224) < PopulationController::stillIntake(224) / 2);
     }
 
     // 4c. Motion told by position alone.

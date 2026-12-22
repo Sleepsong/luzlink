@@ -19,7 +19,7 @@ namespace luzlink {
 constexpr uint32_t kStateKeyPopulation = 10u;
 
 // Hard cap on ambient slots inside EntitySync::kPerSide (512) so Interacted/Mission/PlayerVehicle are never crowded.
-constexpr uint8_t kMaxAmbientBudget = 160;
+constexpr uint8_t kMaxAmbientBudget = 240;
 constexpr uint16_t kMinReservedHighPrioSlots = 96;
 
 enum class PopulationMode : uint8_t {
@@ -60,7 +60,7 @@ bool decode(Reader& r, PopulationState& out);
 
 struct PopulationConfig {
     bool enabled = true;              // [world] traffic
-    uint8_t maxAmbient = 112;         // [world] traffic_budget (0..160; 0 = interaction-only)
+    uint8_t maxAmbient = 224;         // [world] traffic_budget (0..240; 0 = interaction-only)
     float enterDist = 190.f;          // [world] traffic_radius (80..240 m)
     float leaveDist = 210.f;          // enterDist + 20 m hysteresis (<= 265 m)
     float carRange = 280.f;           // [world] traffic_car_radius (enterDist..320 m): moving cars, seen from farther off
@@ -184,6 +184,13 @@ public:
     static uint8_t stillLimit(uint8_t budget) { return static_cast<uint8_t>(budget / 2); }
     // How many may be taken in while no moving car needs the room.
     static uint8_t stillIntake(uint8_t budget) { return static_cast<uint8_t>(budget - budget / 4); }
+    // Of these, how many pedestrians, so that a busy pavement does not empty the car park beside it.
+    static uint8_t walkerLimit(uint8_t budget) { return static_cast<uint8_t>(budget * 3 / 10); }
+
+    // Parked cars to give up for nearer ones. WAITING: how far the cars not shared yet are from the nearest player,
+    // closest first; the first ROOM of them find a free slot.
+    static std::vector<NetId> selectParkedSwap(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
+                                               const std::vector<float>& waiting, size_t room, size_t maxSwaps = 8);
 
     // Ambient entries to give up: all that are out of range of both players, then, when moving cars wait for NEEDED
     // slots, the farthest still ones above stillLimit().

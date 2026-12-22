@@ -1,6 +1,7 @@
 #include "luzlink/population.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <set>
 
@@ -289,6 +290,26 @@ bool MotionTracker::look(uint64_t key, Vec3 pos, uint32_t now) {
 void MotionTracker::prune(uint32_t now) {
     for (auto it = seen_.begin(); it != seen_.end();)
         it = timeDiff(now, it->second.at) > static_cast<int32_t>(kForgetMs) ? seen_.erase(it) : std::next(it);
+}
+
+std::vector<NetId> PopulationController::selectParkedSwap(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
+                                                          const std::vector<float>& waiting, size_t room,
+                                                          size_t maxSwaps) {
+    constexpr float kMarginM = 25.f;  // clearly nearer, or cars at the edge would change places for ever
+    std::vector<NetId> out;
+    if (waiting.size() <= room) return out;
+    std::vector<std::pair<float, NetId>> parked;
+    for (const auto& [id, s] : sync.items()) {
+        if (!s.mine || s.priority != EntityPriority::Ambient || s.desc.kind != Thing::Vehicle || !isStillAmbient(s))
+            continue;
+        parked.push_back({std::min(length(s.frame.pos - hostPos), length(s.frame.pos - peerPos)), id});
+    }
+    std::sort(parked.begin(), parked.end(), std::greater<>());
+    for (size_t i = 0; i < parked.size() && i < maxSwaps && room + i < waiting.size(); ++i) {
+        if (waiting[room + i] + kMarginM >= parked[i].first) break;
+        out.push_back(parked[i].second);
+    }
+    return out;
 }
 
 float PopulationController::spawnUrgency(const SharedThing& s, float distM) {
