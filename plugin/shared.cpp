@@ -738,8 +738,7 @@ EntityFrame SharedWorld::readFrame(Entity e, Thing kind, uint32_t now, bool full
             if (vid != 0) {
                 f.pedFlags |= kPedFlagInVehicle;
                 f.vehicleId = vid;
-                f.seat = ecs::canUsePedSeat(e) ? static_cast<int8_t>(std::clamp(PED::GET_SEAT_PED_IS_USING(e), -1, 15))
-                                               : int8_t{-1};
+                f.seat = static_cast<int8_t>(std::clamp(seatOf(e, veh), -1, 15));
             }
         }
     }
@@ -758,7 +757,7 @@ void SharedWorld::followEntity(Entity e, Thing kind, const Description& desc, co
                 const Entity car = vit->second.ref;
                 const bool inCar = PED::IS_PED_IN_ANY_VEHICLE(e, FALSE, FALSE, FALSE) != FALSE &&
                                    PED::GET_VEHICLE_PED_IS_USING(e, FALSE) == car;
-                if (!inCar || PED::GET_SEAT_PED_IS_USING(e) != f.seat) {
+                if (!inCar || seatOf(e, car) != f.seat) {
                     const Entity occupant = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, f.seat);
                     if (!occupant.valid() || occupant == e) PED::SET_PED_INTO_VEHICLE(e, car, f.seat);
                 }
@@ -1418,13 +1417,22 @@ void SharedWorld::release(Binding& b, bool remoteGone) {
     if (b.ref.valid()) {
         indexUnbind(b.ref);
         // The car this player sits in or stands on stays, whatever became of it on the partner's side.
-        const bool keep = exists(b.ref) && (b.ref == playerCar() ||
-                                            (ENTITY::IS_ENTITY_A_VEHICLE(b.ref) && standsOn(activeLocalPed(), b.ref)));
+        bool keep = exists(b.ref) && (b.ref == playerCar() ||
+                                      (ENTITY::IS_ENTITY_A_VEHICLE(b.ref) && standsOn(activeLocalPed(), b.ref)));
+        if (!keep && exists(b.ref) && ENTITY::IS_ENTITY_A_PED(b.ref) &&
+            PED::IS_PED_IN_ANY_VEHICLE(b.ref, FALSE, FALSE, FALSE)) {
+            // Whoever sits in such a car stays with it.
+            const Entity in = PED::GET_VEHICLE_PED_IS_USING(b.ref, FALSE);
+            keep = in.valid() && (standsOn(activeLocalPed(), in) ||
+                                  std::any_of(leftBehind_.begin(), leftBehind_.end(),
+                                              [&](const auto& l) { return l.first == in; }));
+        }
         if (keep) {
             // Not handed back to the game yet, which with traffic turned down here takes it away at once.
             ENTITY::SET_ENTITY_INVINCIBLE(b.ref, FALSE);
             leftBehind_.push_back({b.ref, b.created});
-            logLine("LuzLink: a car of the partner's is gone there, but you are on it: it stays");
+            if (ENTITY::IS_ENTITY_A_VEHICLE(b.ref))
+                logLine("LuzLink: a car of the partner's is gone there, but you are on it: it stays");
         } else if (b.created) {
             deleteEntity(b.ref);
         } else if (b.handedAway && exists(b.ref)) {
@@ -1713,7 +1721,14 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
                 if (h.isMission || !PopulationController::isAmbientPopType(h.popType) || idOf(p)) continue;
                 if (!exists(p) || isProtected(p, me, puppet, secondary, bodyOwns)) continue;
                 if (PED::IS_PED_DEAD_OR_DYING(p, TRUE)) continue;
-                if (PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE)) continue;
+                if (PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE)) {
+                    // Taken in with their car as a rule. Whoever was missed then, or got in later, is taken in here.
+                    const Entity in = PED::GET_VEHICLE_PED_IS_USING(p, FALSE);
+                    const NetId vid = in.valid() ? idOf(in) : 0;
+                    const auto* vs = vid ? sync_.find(vid) : nullptr;
+                    if (vs && vs->mine && lateRiders.size() < 12 && riderOf(p) == Rider::Take) lateRiders.push_back(p);
+                    continue;
+                }
 
                 const float speed = ENTITY::GET_ENTITY_SPEED(p);
                 const bool animal = isAnimalEntity(p);
@@ -2014,7 +2029,13 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
             isProtected(e, me, puppet, secondary, bodyOwns))
             continue;
         if (cands[idx].kind == Thing::Vehicle) {
-            if (e == car || standsOn(me, e)) continue;
+            if (e == car) continue;
+            // Next to this player on foot, who may be climbing on it: not taken away, least of all its driver first. The
+            // partner gets to see it instead.
+            if (!car.valid() && (cands[idx].distM <= 8.f || standsOn(me, e))) {
+                queueAdoption(e, Thing::Vehicle, EntityPriority::Interacted, false);
+                continue;
+            }
             std::array<Entity, 16> occs{};
             int occN = 0;
             bool unsafe = false;
@@ -2238,7 +2259,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         tractor_ = carId;
         trailer_ = 0;
         const auto* truck = sync_.find(carId);
-        const int localSeat = lf.valid ? lf.mySeat : (ecs::canUsePedSeat(me) ? PED::GET_SEAT_PED_IS_USING(me) : -2);
+        const int localSeat = lf.valid ? lf.mySeat : seatOf(me, car);
         if (truck && truck->mine && !truck->pinned && localSeat == -1) {
             alignas(16) Entity child{};
             if (!lh::invoke<BOOL>(0x613CF8BE307985DCull, car, reinterpret_cast<uint64_t>(&child)))
@@ -2403,7 +2424,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     promote(v, EntityPriority::Interacted, false);
                 } else if (host_ && cfg_.missions && dist <= missionVehRange &&
                            (knownMission || ENTITY::IS_ENTITY_A_MISSION_ENTITY(v))) {
-                    promote(v, EntityPriority::Mission, true);
+                    // Outside a mission this is a main character's own car: shared all the same, but for both to drive.
+                    promote(v, missionActive_ ? EntityPriority::Mission : EntityPriority::Interacted, missionActive_);
                 } else if (host_ && shareCops && dist <= copVehRange && copVehsThisScan < 40 &&
                            ((nativeExists(kIsLawEnforcementVehicle) && ecs::canQueryLawVehicle(v) &&
                              VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE(v) != FALSE) ||
@@ -2766,7 +2788,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         return false;
     };
 
-    const int localSeat = lf.valid ? lf.mySeat : (ecs::canUsePedSeat(me) ? PED::GET_SEAT_PED_IS_USING(me) : -2);
+    const int localSeat = lf.valid ? lf.mySeat : seatOf(me, car);
     uint16_t farMissionFound = 0;
     std::vector<NetId> gone;
     for (const auto& [id, s] : sync_.items()) {
@@ -2825,6 +2847,12 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 b.wasAlive = (kind == Thing::Ped) && !PED::IS_PED_DEAD_OR_DYING(b.ref, TRUE);
                 b.sampled = 0;
                 b.nextSlowFlags = 0;
+            }
+            if (kind == Thing::Vehicle && s.pinned && !missionActive_) {
+                // A mission's car after the mission, or a main character's: no longer kept from the partner.
+                Description open = s.desc;
+                open.flags &= static_cast<decltype(open.flags)>(~kDescMission);
+                sync_.updateDescription(id, std::move(open));
             }
             // Priority & ambient outfit/mod diff check (fast SEH reads allow 4/tick; priority bypasses 40 ms gap).
             const bool isAmbient = s.priority == EntityPriority::Ambient;

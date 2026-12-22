@@ -3826,6 +3826,7 @@ void Ghost::tick() {
             const NetId curCarId = myCar.valid() ? shared_.idOf(myCar) : 0;
             const bool allowTakeover =
                 vehCtrl_.config().autoTakeover && !(curCarId != 0 && vehOwner_.peerPersonalBlocksDriving(curCarId));
+            shared_.setMissionActive(mission_.active());
             shared_.setMissionRange(mission_.active() && mission_.config().farMissionEntities, 250.f);
             {
                 const uint64_t ts0 = game::nowUs();

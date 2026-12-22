@@ -102,6 +102,7 @@ public:
     bool wildlifeEnabled() const { return wildlifeEnabled_; }
     void setWildlifeEnabled(bool on, const std::wstring& iniPath);
     // S8.3: expand Host mission entity adoption & visibility from 60/80 m up to 250 m while a mission runs.
+    void setMissionActive(bool active) { missionActive_ = active; }
     void setMissionRange(bool active, float farRangeM = 250.f);
     uint16_t farMissionCount() const { return farMissionCount_; }
     std::vector<NetId> visibleRemoteIds() const { return sync_.visibleRemoteIds(); }
@@ -268,6 +269,7 @@ private:
     std::string lastError_;
     bool missionFarActive_ = false;
     float missionFarRangeM_ = 250.f;
+    bool missionActive_ = false;
     uint16_t farMissionCount_ = 0;
     NetId sampleCursor_ = 0;
     uint32_t lastHeavyDescAt_ = 0;   // Strict 400 ms cooldown between heavy kit/mod readDescription calls

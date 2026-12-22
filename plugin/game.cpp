@@ -87,7 +87,7 @@ const LocalFrameCache& beginLocalFrame(uint32_t now) {
         f.inVehicle = PED::IS_PED_IN_ANY_VEHICLE(f.me, FALSE, FALSE, FALSE) != FALSE;
         if (f.inVehicle) {
             f.myCar = PED::GET_VEHICLE_PED_IS_USING(f.me, FALSE);
-            f.mySeat = (f.myCar.valid() && ecs::canUsePedSeat(f.me)) ? PED::GET_SEAT_PED_IS_USING(f.me) : -2;
+            f.mySeat = seatOf(f.me, f.myCar);
         }
     }
     f.secondaryPed = PLAYER::VI_GET_SECONDARY_PLAYER_PED();
@@ -193,6 +193,14 @@ void wakeLead(Entity shell, uint64_t model) {
 
 const char* leadName(uint64_t model) {
     return model == kLeadA ? "Lucia" : model == kLeadB ? "Jason" : "ped";  // T01
+}
+
+int seatOf(Entity ped, Entity car) {
+    if (!ped.valid() || !car.valid() || !ENTITY::DOES_ENTITY_EXIST(ped) || !ENTITY::DOES_ENTITY_EXIST(car)) return -2;
+    const int seats = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(car), 0, 15);
+    for (int seat = -1; seat < seats; ++seat)
+        if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, seat) == ped) return seat;
+    return ecs::canUsePedSeat(ped) ? std::clamp(PED::GET_SEAT_PED_IS_USING(ped), -2, 15) : -2;
 }
 
 bool standsOn(Entity ped, Entity v) {
@@ -590,7 +598,7 @@ bool LocalReader::read(uint32_t now, PedState& ped, VehicleState& veh, bool& has
         vehKnown_ = false;
     }
     // Seat on the wire: the game's index + 1 (so the driver, -1 in GTA V, is 0); kNoSeat when unknown.
-    const int seat = lf.valid ? lf.mySeat : (ecs::canUsePedSeat(me) ? PED::GET_SEAT_PED_IS_USING(me) : -2);
+    const int seat = lf.valid ? lf.mySeat : seatOf(me, PED::GET_VEHICLE_PED_IS_USING(me, FALSE));
     ped.seat = (seat >= -1 && seat < 0xFE) ? static_cast<uint8_t>(seat + 1) : kNoSeat;
     ped.vehicle = vehId_;
 
@@ -1027,6 +1035,13 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
         if (!seated_ || seatChanged) {
             const Entity occupant = sharedCar_ ? VEHICLE::GET_PED_IN_VEHICLE_SEAT(veh_, seat) : Entity{};
             if (occupant.valid() && occupant != ped_) {
+                if (seatLogs_ < 40 && !seatBlockedAt_) {
+                    ++seatLogs_;
+                    char b[160];
+                    std::snprintf(b, sizeof(b), "LuzLink: puppet: seat %d of car %u is taken by %s", seat,
+                                  unsigned(s.vehicle), occupant == local ? "you" : "somebody");
+                    logLine(b);
+                }
                 if (boarding_.car) TASK::CLEAR_PED_TASKS(ped_, FALSE, FALSE);
                 boarding_ = {};
                 lastWarpRetryAt_ = 0;
@@ -1200,7 +1215,9 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             return false;
         };
         const bool rag = s.move == Move::Ragdoll;
-        PED::SET_PED_CAN_RAGDOLL(ped_, rag ? TRUE : FALSE);
+        // Taken away while it still lies or gets up, this puts it back on its feet at once: only when it stands again.
+        if (rag) PED::SET_PED_CAN_RAGDOLL(ped_, TRUE);
+        else if (!PED::IS_PED_RAGDOLL(ped_) && !TASK::IS_PED_GETTING_UP(ped_)) PED::SET_PED_CAN_RAGDOLL(ped_, FALSE);
         const bool busy = PED::IS_PED_RAGDOLL(ped_) || TASK::IS_PED_GETTING_UP(ped_) ||
                           PED::IS_PED_CLIMBING(ped_) || PED::IS_PED_VAULTING(ped_) || ENTITY::IS_ENTITY_IN_AIR(ped_);
         if (actionMove(s.move)) {
@@ -1209,10 +1226,15 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             const Order order = motionOrder(lastMove_, s.move);
             // Down as long as the partner is: the game's request lasts three quarters of a second at most. In the air too,
             // or nobody ever fell off anything.
-            if (rag && rag_ && !borrowed_ && !PED::IS_PED_RAGDOLL(ped_) && nativeExists(0x54B629567F80CD9Aull) &&
+            if (rag && rag_ && !borrowed_ && nativeExists(0x54B629567F80CD9Aull) &&
                 (!ragAt_ || timeDiff(now, ragAt_) >= 400)) {
-                if (length(miss) > 1.5f) place(ped_, s.pos, pedBias_);
-                ENTITY::SET_ENTITY_VELOCITY(ped_, toGame(s.vel));
+                // Renewed before it runs out, so that it lies as long as the partner does and gets up with them.
+                if (!PED::IS_PED_RAGDOLL(ped_)) {
+                    if (length(miss) > 1.5f) place(ped_, s.pos, pedBias_);
+                    ENTITY::SET_ENTITY_VELOCITY(ped_, toGame(s.vel));
+                } else if (length(miss) > 5.f) {
+                    place(ped_, s.pos, pedBias_);
+                }
                 ragAt_ = now ? now : 1u;
                 alignas(16) auto request = ragdollRequest();
                 const bool accepted =

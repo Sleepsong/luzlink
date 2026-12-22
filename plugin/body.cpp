@@ -119,8 +119,8 @@ Body::SeatSnap Body::captureSeat(Entity ped) const {
     SeatSnap s;
     if (!ped.valid() || !PED::IS_PED_IN_ANY_VEHICLE(ped, FALSE, FALSE, FALSE)) return s;
     const Entity veh = PED::GET_VEHICLE_PED_IS_USING(ped, FALSE);
-    if (!veh.valid() || !ENTITY::DOES_ENTITY_EXIST(veh) || !ecs::canUsePedSeat(ped)) return s;
-    const int seat = PED::GET_SEAT_PED_IS_USING(ped);
+    if (!veh.valid() || !ENTITY::DOES_ENTITY_EXIST(veh)) return s;
+    const int seat = seatOf(ped, veh);
     if (seat < -1) return s;
     s.vehicle = veh;
     s.seat = seat;
@@ -128,7 +128,7 @@ Body::SeatSnap Body::captureSeat(Entity ped) const {
 }
 
 void Body::placeInSeat(Entity ped, const SeatSnap& s) const {
-    if (!ped.valid() || !s.valid() || !ENTITY::DOES_ENTITY_EXIST(s.vehicle) || !ecs::canUsePedSeat(ped)) return;
+    if (!ped.valid() || !s.valid() || !ENTITY::DOES_ENTITY_EXIST(s.vehicle)) return;
     if (VEHICLE::IS_VEHICLE_SEAT_FREE(s.vehicle, s.seat)) {
         PED::SET_PED_INTO_VEHICLE(ped, s.vehicle, s.seat);
         return;
@@ -332,7 +332,7 @@ BodyContext Body::readContext(uint32_t nowMs, const Hooks& hooks) const {
     const int playerId = (lf.valid && lf.playerId >= 0) ? lf.playerId : PLAYER::PLAYER_ID();
     c.controlOn = !nativeExists(kPlayerControlOn) || PLAYER::IS_PLAYER_CONTROL_ON(playerId) != 0;
     c.inVehicle = lf.valid ? lf.inVehicle : (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) != 0);
-    if (c.inVehicle) c.seat = lf.valid ? lf.mySeat : (ecs::canUsePedSeat(me) ? PED::GET_SEAT_PED_IS_USING(me) : -2);
+    if (c.inVehicle) c.seat = lf.valid ? lf.mySeat : seatOf(me, PED::GET_VEHICLE_PED_IS_USING(me, FALSE));
     c.saveInProgress = nativeExists(kAutoSavePending) && MISC::_IS_AUTO_SAVE_PENDING() != 0;
     return c;
 }

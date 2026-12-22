@@ -65,7 +65,7 @@ struct CoverHold {
 
 // VISE, build 1794606036, request layout in docs/research/native-quellen.md.
 inline std::array<uint64_t, 16> ragdollRequest() {
-    return {0x4349E22Bull | (uint64_t{350} << 32), 750};
+    return {0x4349E22Bull | (uint64_t{900} << 32), 1200};
 }
 
 }  // namespace luzlink

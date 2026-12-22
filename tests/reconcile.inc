@@ -99,6 +99,6 @@ static void testReconciliation() {
     hold.sample(Move::Cover, {}, {});
     CHECK(hold.sample(Move::Vehicle, {}, {}) == Move::Vehicle && !hold.active);
     const auto block = ragdollRequest();
-    CHECK(block.size() == 16 && uint32_t(block[0]) == 0x4349E22Bu && block[0] >> 32 == 350 && block[1] == 750);
+    CHECK(block.size() == 16 && uint32_t(block[0]) == 0x4349E22Bu && block[0] >> 32 == 900 && block[1] == 1200);
     CHECK(std::all_of(block.begin() + 2, block.end(), [](uint64_t cell) { return !cell; }));
 }
