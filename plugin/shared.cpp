@@ -1399,8 +1399,10 @@ void SharedWorld::release(Binding& b, bool remoteGone) {
     dropSpawn(b);
     if (b.ref.valid()) {
         indexUnbind(b.ref);
-        const bool isPlayerVeh = exists(b.ref) && b.ref == playerCar();
-        if (isPlayerVeh) {
+        // The car this player sits in or stands on stays, whatever became of it on the partner's side.
+        const bool keep = exists(b.ref) && (b.ref == playerCar() ||
+                                            (ENTITY::IS_ENTITY_A_VEHICLE(b.ref) && standsOn(activeLocalPed(), b.ref)));
+        if (keep) {
             if (b.created) entityUntrack(b.ref);
             ENTITY::SET_ENTITY_INVINCIBLE(b.ref, FALSE);
             ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&b.ref));
@@ -1970,7 +1972,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
             isProtected(e, me, puppet, secondary, bodyOwns))
             continue;
         if (cands[idx].kind == Thing::Vehicle) {
-            if (e == car) continue;
+            if (e == car || standsOn(me, e)) continue;
             std::array<Entity, 16> occs{};
             int occN = 0;
             bool unsafe = false;
@@ -2343,7 +2345,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     dist <= 80.f &&
                     (ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(v, me, TRUE, TRUE) != FALSE ||
                      (car.valid() && (ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(v, car, TRUE, TRUE) != FALSE ||
-                                      ENTITY::IS_ENTITY_TOUCHING_ENTITY(v, car) != FALSE)));
+                                      ENTITY::IS_ENTITY_TOUCHING_ENTITY(v, car) != FALSE)) ||
+                     (dist <= 15.f && standsOn(me, v)));
                 if (touchedMe) {
                     promote(v, EntityPriority::Interacted, false);
                 } else if (host_ && cfg_.missions && dist <= missionVehRange &&

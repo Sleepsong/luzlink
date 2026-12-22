@@ -183,6 +183,17 @@ const char* leadName(uint64_t model) {
     return model == kLeadA ? "Lucia" : model == kLeadB ? "Jason" : "ped";  // T01
 }
 
+bool standsOn(Entity ped, Entity v) {
+    if (!ped.valid() || !v.valid() || !ENTITY::DOES_ENTITY_EXIST(ped) || !ENTITY::DOES_ENTITY_EXIST(v)) return false;
+    const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE));
+    const Vec3 car = fromGame(ENTITY::GET_ENTITY_COORDS(v, FALSE));
+    if (length(at - car) > 15.f || PED::IS_PED_IN_ANY_VEHICLE(ped, FALSE, FALSE, FALSE) ||
+        !ENTITY::IS_ENTITY_TOUCHING_ENTITY(ped, v))
+        return false;
+    // Beside a car the two centres are half a metre apart in height, on its bonnet or bed about a metre.
+    return at.z - car.z > 0.7f || PED::IS_PED_CLIMBING(ped);
+}
+
 bool deleteEntity(Entity& e) {
     if (!e.valid()) return true;
     entityUntrack(e);  // LuzHook need not clean it up on a reload any more
@@ -199,7 +210,14 @@ bool deleteEntity(Entity& e) {
     // Not ours to delete (the game checks the creating script): out of sight and released instead.
     ENTITY::SET_ENTITY_VISIBLE(e, FALSE);
     ENTITY::SET_ENTITY_COLLISION(e, FALSE, FALSE, FALSE);
-    ENTITY::SET_ENTITY_COORDS(e, Vector3{0, 0, -500.f, 0}, FALSE, FALSE, FALSE, FALSE, -1.f);
+    // Whoever stands on it goes where it goes: with this player close by it only falls through the ground, or the
+    // player is dropped at the centre of the map, kilometres away.
+    const Entity me = activeLocalPed();
+    const bool playerNear = me.valid() && ENTITY::DOES_ENTITY_EXIST(me) &&
+                            length(fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE)) -
+                                   fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE))) <= 20.f;
+    if (playerNear) ENTITY::FREEZE_ENTITY_POSITION(e, FALSE);
+    else ENTITY::SET_ENTITY_COORDS(e, Vector3{0, 0, -500.f, 0}, FALSE, FALSE, FALSE, FALSE, -1.f);
     alignas(16) Entity tmp = e;
     ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&tmp));
     e = Entity{};

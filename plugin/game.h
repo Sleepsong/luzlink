@@ -106,6 +106,8 @@ void wakeLead(Entity shell, uint64_t model);
 // Deletes an entity this script created (DELETE_ENTITY takes a pointer to the 16-byte reference and clears it).
 // False when the game kept it (not ours): it is then moved away, hidden and released.
 bool deleteEntity(Entity& e);
+// This player stands on (or climbs) vehicle V, without sitting in it.
+bool standsOn(Entity ped, Entity v);
 bool applyVehicleModsBridge(Vehicle v, uint32_t presetHash, const std::vector<uint32_t>& items, uint8_t dirt);
 
 // The world (0.4.0): the host reads its time and weather, the guest takes them.
