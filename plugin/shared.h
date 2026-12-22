@@ -226,6 +226,13 @@ private:
     uint32_t towSample_ = 0;
     uint32_t nextScan_ = 0;
     uint32_t nextAmbientScan_ = 0;
+    // What the last look at the host's traffic found (one log line every 10 s).
+    struct TrafficSeen {
+        unsigned cars = 0, shared = 0, mission = 0, unknownType = 0, named = 0, driverLeft = 0, movingFound = 0;
+    };
+    TrafficSeen trafficSeen_{};
+    uint32_t nextTrafficLine_ = 0;
+    unsigned trafficLines_ = 0;
     uint8_t scanPhase_ = 0;
     uint8_t ambPhase_ = 0;
     uint16_t scanPedCursor_ = 0;
