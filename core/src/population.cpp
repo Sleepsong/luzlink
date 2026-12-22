@@ -142,10 +142,15 @@ std::vector<size_t> PopulationController::selectGuestCleanups(const std::vector<
     for (size_t i = 0; i < candidates.size(); ++i) {
         if (canCleanGuestAmbient(candidates[i], cleanupRadius)) eligible.push_back(i);
     }
-    // Prefer off-screen entities first, then farthest within cleanup radius for unobtrusive removal.
+    // A car driving close by can hit what the partner sees on an empty road: those go first, seen or not. Then
+    // off-screen entities, then the farthest within the cleanup radius for unobtrusive removal.
     std::sort(eligible.begin(), eligible.end(), [&](size_t a, size_t b) {
         const auto& ca = candidates[a];
         const auto& cb = candidates[b];
+        const bool ha = ca.moving && ca.kind == Thing::Vehicle && ca.distM <= 80.f;
+        const bool hb = cb.moving && cb.kind == Thing::Vehicle && cb.distM <= 80.f;
+        if (ha != hb) return ha;
+        if (ha && ca.distM != cb.distM) return ca.distM < cb.distM;
         if (ca.onScreen != cb.onScreen) return !ca.onScreen;
         if (ca.distM != cb.distM) return ca.distM > cb.distM;
         return a < b;
@@ -256,6 +261,53 @@ std::vector<NetId> PopulationController::selectAmbientTrim(const EntitySync& syn
         if (dropSet.insert(e.id).second) dropOrder.push_back(e.id);
     }
     return dropOrder;
+}
+
+bool PopulationController::isStillAmbient(const SharedThing& s) {
+    if (s.desc.kind == Thing::Ped) return (s.frame.pedFlags & kPedFlagInVehicle) == 0;
+    return (s.frame.seats & 1u) == 0 && length(s.frame.vel) < 1.f;
+}
+
+std::vector<NetId> PopulationController::selectAmbientYield(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
+                                                            uint8_t budget, uint16_t needed, float maxRange) {
+    struct Entry {
+        NetId id;
+        float dist;
+    };
+    std::vector<NetId> out;
+    std::set<NetId> dropped;
+    std::vector<Entry> still;
+    size_t total = 0;
+    auto nearest = [&](const SharedThing& s) {
+        return std::min(length(s.frame.pos - hostPos), length(s.frame.pos - peerPos));
+    };
+    for (const auto& [id, s] : sync.items()) {
+        if (!s.mine || s.priority != EntityPriority::Ambient) continue;
+        ++total;
+        const float d = nearest(s);
+        if (d > maxRange) {
+            if (dropped.insert(id).second) out.push_back(id);
+        } else if (isStillAmbient(s)) {
+            still.push_back({id, d});
+        }
+    }
+    // Whoever sits in a car that goes, goes with it.
+    for (const auto& [id, s] : sync.items()) {
+        if (!s.mine || s.priority != EntityPriority::Ambient || dropped.count(id)) continue;
+        if (s.desc.kind == Thing::Ped && (s.frame.pedFlags & kPedFlagInVehicle) && dropped.count(s.frame.vehicleId)) {
+            dropped.insert(id);
+            out.push_back(id);
+        }
+    }
+    const size_t left = total - out.size();
+    const size_t limit = stillLimit(budget);
+    if (!needed || left + needed <= budget || still.size() <= limit) return out;
+    const size_t yield = std::min(left + needed - budget, still.size() - limit);
+    std::sort(still.begin(), still.end(), [](const Entry& a, const Entry& b) {
+        return a.dist != b.dist ? a.dist > b.dist : a.id > b.id;
+    });
+    for (size_t i = 0; i < yield; ++i) out.push_back(still[i].id);
+    return out;
 }
 
 bool PopulationController::tickHost(uint32_t now, bool connected, bool suspended, bool havePeer, Vec3 hostPos,

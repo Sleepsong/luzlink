@@ -43,13 +43,16 @@ public:
 private:
     VehicleDetailState readSample(Entity veh, NetId netId, VehicleKind kind, uint32_t now) const;
     void applyCommand(Entity veh, VehicleKind kind, const VehicleApplyCommand& cmd) const;
-    void configureCopyVulnerability(Entity veh, VehicleKind kind) const;
+    // ATTACKING: the player here is aiming or shot a moment ago. Only then can a partner's car be damaged in this game.
+    void configureCopyVulnerability(Entity veh, VehicleKind kind, bool attacking) const;
 
     VehicleDetailConfig cfg_{};
     VehicleDetailSync sync_{};
     uint32_t nextPollAt_ = 0;
     uint32_t nextPruneAt_ = 0;
     size_t rrCursor_ = 0;
+    uint32_t attackUntil_ = 0;
+    bool attacking_ = false;
 };
 
 }  // namespace luzlink::game

@@ -469,7 +469,7 @@ void SharedWorld::load(const std::wstring& iniPath) {
     pcfg.leaveDist = std::min(265.f, pcfg.enterDist + 20.f);
     pcfg.suppressGuest = iniInt(iniPath, L"world", L"traffic_suppress", 1) != 0;
     pcfg.guestCleanupRadius = std::clamp(pcfg.enterDist - 5.f, 60.f, 235.f);
-    pcfg.maxCleanupsPerScan = 8;
+    pcfg.maxCleanupsPerScan = 16;
     pcfg.probe = iniInt(iniPath, L"world", L"traffic_probe", 0) != 0;
     pop_.configure(pcfg);
     pop_.reset(true);
@@ -1531,8 +1531,7 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
         }
     }
 
-    const uint16_t curAmbient = sync_.ambientCount(true);
-    if (curAmbient >= budget || adoptionsThisTick >= maxAdoptions) return;
+    if (adoptionsThisTick >= maxAdoptions) return;
 
     // 2. Lock-free Swiss-table ambient discovery (no 32-entity cap, 0 GET_PED_NEARBY spinlock calls; fallback to scanNearby).
     struct RefCandidate {
@@ -1714,6 +1713,55 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
         }
     }
 
+    // Make room for moving cars, and keep parked cars and pedestrians from filling every slot again.
+    {
+        uint16_t needed = 0;
+        for (const auto& c : cands) {
+            if (c.kind == Thing::Vehicle && c.moving && length(c.pos - here) <= pop_.config().enterDist)
+                needed = static_cast<uint16_t>(needed + 1u + std::min<uint8_t>(c.occupants, 4u));
+        }
+        needed = std::min<uint16_t>(needed, 24u);
+        const auto yieldIds = PopulationController::selectAmbientYield(sync_, here, peerPos, budget, needed,
+                                                                       pop_.config().leaveDist);
+        uint32_t yielded = 0;
+        for (NetId id : yieldIds) {
+            if (!sync_.remove(link, id)) continue;
+            if (auto it = bindings_.find(id); it != bindings_.end()) {
+                dropSpawn(it->second);
+                indexUnbind(it->second.ref);
+                bindings_.erase(it);
+            }
+            ++yielded;
+        }
+        if (yielded > 0) pop_.noteTrimmed(yielded);
+        if (yielded > 0 && pop_.config().probe) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "LuzLink: traffic (S3.3): gave up %u for %u slots of moving cars", yielded,
+                          unsigned(needed));
+            logLine(line);
+        }
+        size_t still = 0;
+        for (const auto& [id, s] : sync_.items()) {
+            (void)id;
+            if (s.mine && s.priority == EntityPriority::Ambient && PopulationController::isStillAmbient(s)) ++still;
+        }
+        const size_t limit = PopulationController::stillLimit(budget);
+        size_t room = still < limit ? limit - still : 0;
+        std::vector<AmbientCandidate> keptCands;
+        std::vector<RefCandidate> keptRefs;
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const bool stands = cands[i].kind == Thing::Ped || cands[i].parked;
+            if (stands && room == 0) continue;
+            if (stands) --room;
+            keptCands.push_back(cands[i]);
+            keptRefs.push_back(refs[i]);
+        }
+        cands.swap(keptCands);
+        refs.swap(keptRefs);
+    }
+    const uint16_t curAmbient = sync_.ambientCount(true);
+    if (curAmbient >= budget) return;
+
     const auto selected = PopulationController::selectAmbientCandidates(
         cands, here, peerPos, static_cast<uint8_t>(std::min<uint16_t>(curAmbient, 255u)), budget,
         pop_.config().enterDist);
@@ -1770,7 +1818,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t /*now*/, uint8_t ambPhase, En
     cands.reserve(32);
     refs.reserve(32);
 
-    static constexpr int kMaxCleanInspect = 24;
+    static constexpr int kMaxCleanInspect = 64;
     if (ambPhase == 0) {
         auto inspectVeh = [&](Entity v, Vec3 vpos, uint32_t popType, bool isMission) {
             if (v == car || isMission || !PopulationController::isAmbientPopType(popType) || idOf(v) != 0) return;
@@ -1781,6 +1829,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t /*now*/, uint8_t ambPhase, En
             if (gc.distM > pop_.config().guestCleanupRadius) return;
             gc.popType = popType;
             gc.onScreen = ENTITY::IS_ENTITY_ON_SCREEN(v) != FALSE;
+            gc.moving = ENTITY::GET_ENTITY_SPEED(v) > 1.f;
             gc.protectedEntity = isProtected(v, me, puppet, secondary, bodyOwns);
             gc.missionEntity = isMission;
             gc.sharedEntity = false;
@@ -2333,7 +2382,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         applyDensityCaps(now);
         if (pop_.cleanupAllowed() && !suspended && !scanRanThisTick &&
             (!nextAmbientScan_ || timeDiff(now, nextAmbientScan_) >= 0)) {
-            nextAmbientScan_ = now + (perf ? (450u + 150u * perf->dampenLevel()) : 450u);
+            nextAmbientScan_ = now + (perf ? (250u + 150u * perf->dampenLevel()) : 250u);
             scanRanThisTick = true;
             const uint8_t phase = ambPhase_;
             ambPhase_ = static_cast<uint8_t>(phase ^ 1u);
@@ -2533,9 +2582,12 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             const bool isPlayerVeh = s.desc.kind == Thing::Vehicle && bit->second.ref == car;
             if (isPlayerVeh || s.priority == EntityPriority::PlayerVehicle || s.priority == EntityPriority::Mission)
                 continue;
-            const float distHere = length(bit->second.pos - here);
+            // Whichever player is closer: a car beside the partner matters as much as one beside us.
+            float distHere = length(bit->second.pos - here);
+            if (peer) distHere = std::min(distHere, length(bit->second.pos - peerPos));
+            const bool rolling = s.desc.kind == Thing::Vehicle && length(bit->second.lastFrame.vel) > 1.f;
             const uint32_t periodMs =
-                perf ? perf->samplePeriodMs(s.priority, false, distHere)
+                perf ? perf->samplePeriodMs(s.priority, false, distHere, rolling)
                      : (s.priority == EntityPriority::Ambient ? (distHere > 75.f ? 350u : 220u) : 85u);
             if (!bit->second.sampled || (now - bit->second.sampled) >= periodMs) {
                 slicedIds[slicedCount++] = id;

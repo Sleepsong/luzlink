@@ -552,8 +552,9 @@ void EntitySync::publish(Link& link, const Pacer& pacer, Vec3 peer, uint32_t now
                               : std::max(pacer.hz(Channel::Far), Pacer::rateFor(distance) * pacer.scale());
             if (isAmbient) {
                 // Distance-tiered ambient traffic cap lets up to 160 cars & peds fit comfortably in the UDP budget.
-                const float ambCap =
-                    distance <= 45.f ? 12.f : distance <= 100.f ? 6.f : distance <= 155.f ? 3.f : 2.f;
+                const bool rolling = s.desc.kind == Thing::Vehicle && length(s.frame.vel) > 1.f;
+                const float ambCap = rolling ? (distance <= 70.f ? 12.f : distance <= 130.f ? 8.f : 4.f)
+                                             : (distance <= 45.f ? 12.f : distance <= 100.f ? 6.f : distance <= 155.f ? 3.f : 2.f);
                 hz = std::min(hz, ambCap);
             }
             const auto period = static_cast<uint32_t>(std::lround(1000.f / std::max(hz, 1.f)));
@@ -576,7 +577,10 @@ void EntitySync::publish(Link& link, const Pacer& pacer, Vec3 peer, uint32_t now
             s.lastSentPos = s.frame.pos;
             s.lastSentSeats = s.frame.seats;
             s.lastSentFlags = curFlags;
-            m.frame.timeMs = now;
+            // The time the position was read, not the time it is sent: traffic is read less often than it is sent, and a
+            // later time puts a moving car metres behind where it was.
+            const int32_t age = timeDiff(now, s.frame.timeMs);
+            m.frame.timeMs = s.frame.timeMs && age >= 0 && age <= 500 ? s.frame.timeMs : now;
             link.send(entityPacket(m, false), priorityOf(channel), key(id));
         }
     }

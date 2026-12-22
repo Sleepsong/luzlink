@@ -43,7 +43,7 @@ public:
     uint8_t maxLockFreeOwnedSamplesPerTick() const;
 
     // Sampling period (ms) for an owned entity based on priority, player-vehicle status, and distance.
-    uint32_t samplePeriodMs(EntityPriority prio, bool isPlayerVehicle, float distM) const;
+    uint32_t samplePeriodMs(EntityPriority prio, bool isPlayerVehicle, float distM, bool rolling = false) const;
 
     // Slow-flag refresh period (ms) for vehicle seats/lights/siren/engine and ped combat/fire/ragdoll.
     uint32_t slowFlagsPeriodMs(EntityPriority prio, bool isPlayerVehicle) const;

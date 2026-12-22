@@ -20,6 +20,8 @@ static void testPerfBudget() {
         CHECK(g.samplePeriodMs(EntityPriority::Interacted, false, 80.f) == 160u);
         CHECK(g.samplePeriodMs(EntityPriority::Ambient, false, 30.f) == 200u);
         CHECK(g.samplePeriodMs(EntityPriority::Ambient, false, 90.f) == 350u);
+        CHECK(g.samplePeriodMs(EntityPriority::Ambient, false, 30.f, true) == 80u);  // a car on the road
+        CHECK(g.samplePeriodMs(EntityPriority::Ambient, false, 90.f, true) == 120u);
         CHECK(g.slowFlagsPeriodMs(EntityPriority::PlayerVehicle, true) == 200u);
         CHECK(g.slowFlagsPeriodMs(EntityPriority::Interacted, false) == 300u);
         CHECK(g.slowFlagsPeriodMs(EntityPriority::Ambient, false) == 500u);

@@ -69,13 +69,17 @@ uint8_t FrameBudgetGovernor::maxLockFreeOwnedSamplesPerTick() const {
     }
 }
 
-uint32_t FrameBudgetGovernor::samplePeriodMs(EntityPriority prio, bool isPlayerVehicle, float distM) const {
+uint32_t FrameBudgetGovernor::samplePeriodMs(EntityPriority prio, bool isPlayerVehicle, float distM,
+                                             bool rolling) const {
     if (isPlayerVehicle || prio == EntityPriority::PlayerVehicle) return 30u;
     if (prio == EntityPriority::Mission) return distM <= 60.f ? 50u : 120u;
 
     uint32_t base = 200u;
     if (prio == EntityPriority::Interacted || prio == EntityPriority::Prop) {
         base = distM <= 45.f ? 85u : 160u;
+    } else if (rolling) {
+        // A moving traffic car: as often as publish() sends it.
+        base = distM <= 70.f ? 80u : distM <= 130.f ? 120u : 240u;
     } else {
         // Ambient S3.3 traffic & peds: matches EntitySync::publish() cadence (~3-5 Hz) with zero visual loss.
         base = distM <= 45.f ? 200u : 350u;

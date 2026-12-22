@@ -93,6 +93,7 @@ struct GuestCleanupCandidate {
     bool sharedEntity = false;      // SharedWorld::idOf(e) != 0
     bool hasProtectedOccupant = false;
     bool indoorScenario = false;    // OV-07: preserve indoor shopkeepers / scenario peds
+    bool moving = false;            // a car on the road
 };
 
 struct PopulationStats {
@@ -146,6 +147,18 @@ public:
     // Selects farthest owned EntityPriority::Ambient entries to release when ambient count > TARGETBUDGET.
     static std::vector<NetId> selectAmbientTrim(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos,
                                                 uint8_t targetBudget);
+
+    // Whether an owned ambient entry stands still: a parked car, or a pedestrian who is not in a car.
+    static bool isStillAmbient(const SharedThing& s);
+
+    // How many slots still entries may hold. The rest stays free for cars on the road, which otherwise are never
+    // shared once parked cars and pedestrians have filled the budget.
+    static uint8_t stillLimit(uint8_t budget) { return static_cast<uint8_t>(budget / 2); }
+
+    // Ambient entries to give up: all that are out of range of both players, then, when moving cars wait for NEEDED
+    // slots, the farthest still ones above stillLimit().
+    static std::vector<NetId> selectAmbientYield(const EntitySync& sync, Vec3 hostPos, Vec3 peerPos, uint8_t budget,
+                                                 uint16_t needed, float maxRange);
 
     // Host tick: updates hysteresis, congestion budget, and builds a PopulationState when due (edge or 1 Hz).
     // Returns true when OUTSTATE should be transmitted on Msg::Population (StateKey 10, Channel::World).

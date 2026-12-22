@@ -220,6 +220,43 @@ static void testPopulation() {
         CHECK(sync.ambientCount() == 1);  // evicted one Ambient slot, not any Prop!
     }
 
+    // 4b. Parked cars and pedestrians never keep moving cars out, and what is out of range is given up.
+    {
+        EntitySync sync(true);
+        const Description vehDesc{Thing::Vehicle, 0x111, 1, 1};
+        const Description pedDesc{Thing::Ped, 0x222, 0, 0};
+        EntityFrame f;
+        f.timeMs = 1000;
+        for (int i = 0; i < 10; ++i) {
+            f.pos = {10.f + 5.f * i, 0, 0};
+            CHECK(sync.add(i % 2 ? pedDesc : vehDesc, f, EntityPriority::Ambient) != 0);
+        }
+        const Vec3 h{0, 0, 0}, p{5, 0, 0};
+        // Full, but nothing waits: nothing goes.
+        CHECK(PopulationController::selectAmbientYield(sync, h, p, 10, 0, 200.f).empty());
+        // Four slots wanted: the four farthest go; however many are wanted, half the budget stays.
+        const auto four = PopulationController::selectAmbientYield(sync, h, p, 10, 4, 200.f);
+        CHECK(four.size() == 4 && sync.find(four[0])->frame.pos.x == 55.f && sync.find(four[3])->frame.pos.x == 40.f);
+        CHECK(PopulationController::selectAmbientYield(sync, h, p, 10, 24, 200.f).size() == 5);
+        // Room left: nothing goes.
+        CHECK(PopulationController::selectAmbientYield(sync, h, p, 20, 4, 200.f).empty());
+        // A driven car is not still; out of range it goes, and its driver with it.
+        EntityFrame far;
+        far.timeMs = 1000;
+        far.pos = {400, 0, 0};
+        far.vel = {15, 0, 0};
+        far.seats = 1;
+        const NetId farCar = sync.add(vehDesc, far, EntityPriority::Ambient);
+        CHECK(!PopulationController::isStillAmbient(*sync.find(farCar)));
+        EntityFrame drv = far;
+        drv.pos = {150, 0, 0};
+        drv.pedFlags = kPedFlagInVehicle;
+        drv.vehicleId = farCar;
+        const NetId farDriver = sync.add(pedDesc, drv, EntityPriority::Ambient);
+        const auto gone = PopulationController::selectAmbientYield(sync, h, p, 20, 0, 200.f);
+        CHECK(gone.size() == 2 && gone[0] == farCar && gone[1] == farDriver);
+    }
+
     // 5. Guest suppression, stale timeout, disconnect fallback & cleanup safety filter.
     {
         PopulationController guest;
@@ -289,6 +326,9 @@ static void testPopulation() {
         };
         const auto picks = PopulationController::selectGuestCleanups(gc, 110.f, 2);
         CHECK(picks.size() == 2 && picks[0] == 7 && picks[1] == 6);  // off-screen farthest first, max 2
+        gc[0].moving = true;  // a car driving close by goes first, even on screen
+        const auto risky = PopulationController::selectGuestCleanups(gc, 110.f, 2);
+        CHECK(risky.size() == 2 && risky[0] == 0 && risky[1] == 7);
     }
 
     // 6. End-to-end 30% packet loss over SimNet: Msg::Population + Ambient EntitySync + Split cleanup + Promoted survivor + CSV + Recording.

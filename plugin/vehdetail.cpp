@@ -119,6 +119,8 @@ void VehicleDetailController::reset() {
     nextPollAt_ = 0;
     nextPruneAt_ = 0;
     rrCursor_ = 0;
+    attackUntil_ = 0;
+    attacking_ = false;
 }
 
 void VehicleDetailController::setDamage(bool on, const std::wstring& iniPath) {
@@ -225,11 +227,13 @@ VehicleDetailState VehicleDetailController::readSample(Entity veh, NetId netId, 
     return s;
 }
 
-void VehicleDetailController::configureCopyVulnerability(Entity veh, VehicleKind kind) const {
+void VehicleDetailController::configureCopyVulnerability(Entity veh, VehicleKind kind,
+                                                         bool attacking) const {
     if (!exists(veh)) return;
-    if (cfg_.damage && cfg_.remoteDamage) {
-        // Bidirectional S4.5: allow non-owner gunfire/collisions to register on remote vehicle copies so damage
-        // reports propagate back to the owner.
+    if (cfg_.damage && cfg_.remoteDamage && attacking) {
+        // Bidirectional S4.5: the player's own gunfire registers on the partner's cars and is reported to the owner.
+        // Crashes are not: this game's traffic is never quite where the owner's is, so a copy hits cars that are not
+        // on the owner's road, and those reports wore the owner's car down until it exploded.
         ENTITY::SET_ENTITY_INVINCIBLE(veh, FALSE);
         if (vehicleProfile(kind).hasTyres && nativeExists(kSetVehTyresCanBurst) && ecs::canSetTyresCanBurst(veh))
             VEHICLE::SET_VEHICLE_TYRES_CAN_BURST(veh, TRUE);
@@ -358,7 +362,12 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
         nextPruneAt_ = now;
         sync_.pruneStale(now);
     }
-    if (nextPollAt_ != 0 && timeDiff(now, nextPollAt_) < 180) return;  // ~5 Hz max budget
+    const Entity me = PLAYER::PLAYER_PED_ID();
+    if (exists(me) && (PLAYER::IS_PLAYER_FREE_AIMING(activeLocalPlayerId()) != FALSE || PED::IS_PED_SHOOTING(me) != FALSE))
+        attackUntil_ = (now + 8000u) ? now + 8000u : 1u;  // long enough for a thrown bomb
+    const bool attacking = attackUntil_ != 0 && timeDiff(attackUntil_, now) > 0;
+    const bool attackChanged = attacking != attacking_;
+    if (!attackChanged && nextPollAt_ != 0 && timeDiff(now, nextPollAt_) < 180) return;  // ~5 Hz max budget
     nextPollAt_ = now;
 
     const Entity myCar = playerCar();
@@ -378,6 +387,12 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
     });
     if (list.empty()) return;
 
+    if (attackChanged) {
+        attacking_ = attacking;
+        for (const auto& e : list)
+            if (!e.mine) configureCopyVulnerability(e.ref, classifyModel(e.model), attacking);
+    }
+
     // Always inspect the player's own car + up to 4 other vehicles round-robin to stay well under 0.2 ms/tick.
     auto processOne = [&](const Entry& e, bool priority) {
         const VehicleKind kind = classifyModel(e.model);
@@ -392,7 +407,8 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
             }
             for (const auto& a : acts) link.post(encodeEvent(a));
         } else {
-            configureCopyVulnerability(e.ref, kind);
+            configureCopyVulnerability(e.ref, kind, attacking);
+            if (!attacking || !exists(me) || !ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(e.ref, me, TRUE, TRUE)) return;
             std::vector<VehicleDetailAction> reports;
             sync_.observeRemote(sample, now, reports);
             for (const auto& r : reports) link.post(encodeEvent(r));
