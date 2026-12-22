@@ -138,7 +138,26 @@ struct FallbackPendingCol {
 
 FallbackPendingCol g_fbPendingOutfits[16];
 
+// Staged outfits: the clothes are put on once, after the game has loaded them, instead of at once and again after.
+// Under Wine/Proton the first way crashed the game (larp-image+0x558F1EA, its allocator) each time a partner's clothes
+// were applied. [appearance] staged=: -1 under Wine only (default), 0 never, 1 always.
+bool g_staged = false;
+int g_stagedLogs = 0;
+constexpr uint64_t kStagedLoadMs = 10000;  // how long the clothes may take to load
+constexpr uint64_t kStagedHoldMs = 1500;   // how long the collection is kept after they are put on
+
+// Written before each step: after a crash the last line says which one it was.
+void stagedLog(const char* what, int col, uint64_t value) {
+    if (!g_staged || g_stagedLogs >= 80) return;
+    ++g_stagedLogs;
+    char b[160];
+    std::snprintf(b, sizeof(b), "LuzLink: outfit (staged): %s, collection %d (0x%llX)", what, col,
+                  static_cast<unsigned long long>(value));
+    logLine(b);
+}
+
 void fbReleaseSlot(FallbackPendingCol& s) {
+    stagedLog(s.equippedAfterLoad ? "releasing" : "releasing, never put on", s.col, s.reqHandle);
     if (s.reqHandle != 0 && nativeExists(kReleaseOutfitRequest)) {
         MISC::_RELEASE_OUTFIT_REQUEST(s.reqHandle & 0xFFFFFFFFull, static_cast<int>((s.reqHandle >> 32) & 0xFFFFFFFFull));
     }
@@ -162,7 +181,8 @@ void fbPumpPendingOutfits(const Ped* releaseForPed) {
             continue;
         }
         const uint64_t age = now >= s.createdMs ? (now - s.createdMs) : 0;
-        if (!s.ped.valid() || !ENTITY::DOES_ENTITY_EXIST(s.ped) || age >= 2500) {
+        if (!s.ped.valid() || !ENTITY::DOES_ENTITY_EXIST(s.ped) ||
+            (g_staged ? !s.equippedAfterLoad && age >= kStagedLoadMs : age >= 2500)) {
             fbReleaseSlot(s);
             continue;
         }
@@ -176,10 +196,12 @@ void fbPumpPendingOutfits(const Ped* releaseForPed) {
         if (loaded && !s.equippedAfterLoad && hasAddInv) {
             s.equippedAfterLoad = true;
             s.equippedAtMs = now;
+            stagedLog("loaded, putting it on", s.col, age);
             const uint64_t h = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(s.ped, s.col, 0, 0);
             if (s.addHandle == 0) s.addHandle = h;
+            stagedLog("put on", s.col, h);
         }
-        if (s.equippedAfterLoad && age >= 1200 && now >= s.equippedAtMs + 450) fbReleaseSlot(s);
+        if (s.equippedAfterLoad && age >= 1200 && now >= s.equippedAtMs + (g_staged ? kStagedHoldMs : 450)) fbReleaseSlot(s);
     }
 }
 
@@ -214,6 +236,7 @@ BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfit
             if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packedExtra)) ++inserted;
         }
     }
+    stagedLog("filled", col, static_cast<uint64_t>(inserted));
     const BOOL filtered = MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED(col, static_cast<uint64_t>(baseOutfitHash), ped, flags);
 
     BOOL applied = FALSE;
@@ -221,8 +244,9 @@ BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfit
     uint64_t addHandle = 0;
     if ((filtered || inserted > 0) && nativeExists(kFetchOutfitCollectionKitsAsync) &&
         nativeExists(kAddInventoryItemToPed)) {
+        stagedLog("loading", col, filtered ? 1 : 0);
         reqHandle = MISC::_FETCH_OUTFIT_COLLECTION_KITS_ASYNC(col, 0, 0);
-        addHandle = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(ped, col, 0, 0);
+        if (!g_staged) addHandle = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(ped, col, 0, 0);
         applied = TRUE;
     }
     if (!applied && baseOutfitHash != 0) {
@@ -290,7 +314,8 @@ BOOL applyKits(Ped ped, uint32_t baseOutfitHash, const std::vector<OutfitKit>& k
     auto& b = bridge();
     const LhOutfitKit* ptr = raw.empty() ? nullptr : raw.data();
     const int cnt = static_cast<int>(raw.size());
-    return b.applyKits ? b.applyKits(ped, baseOutfitHash, ptr, cnt, flags)
+    // LuzHook's own does the same as the one here, but puts the clothes on at once.
+    return b.applyKits && !g_staged ? b.applyKits(ped, baseOutfitHash, ptr, cnt, flags)
                        : fallbackApplyPedOutfitKits(ped, baseOutfitHash, ptr, cnt, flags);
 }
 
@@ -350,10 +375,12 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     cfg_.enabled = iniInt(iniPath, L"appearance", L"enabled", 1) != 0;
     cfg_.syncSurface = iniInt(iniPath, L"appearance", L"surface", 1) != 0;
     cfg_.probe = iniInt(iniPath, L"appearance", L"probe", 1) != 0;
+    const int staged = iniInt(iniPath, L"appearance", L"staged", -1);
+    g_staged = staged < 0 ? GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr : staged != 0;
     const auto& b = bridge();
     char msg[160];
-    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d bridge=%s",
-                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0,
+    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d staged=%d bridge=%s",
+                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0, g_staged ? 1 : 0,
                   (b.getKits && b.applyKits) ? "LuzHook-SDK" : "direct-fallback");
     logLine(msg);
 }
@@ -647,7 +674,7 @@ void AppearanceSync::tickPuppet(Entity puppetPed, uint32_t playoutMs, bool timed
             verifyPedA_ = puppetPed.a;
             verifyPedB_ = puppetPed.b;
             verifyRevision_ = target->revision;
-            verifyAtMs_ = nowMs + 650u;
+            verifyAtMs_ = nowMs + (g_staged ? static_cast<uint32_t>(kStagedLoadMs) + 1000u : 650u);
             if (verifyAtMs_ == 0) verifyAtMs_ = 1u;
         }
         if (cfg_.probe) logProbeApply(puppetPed, *target, method, outfitOk);

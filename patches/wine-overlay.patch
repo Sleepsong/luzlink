@@ -1,5 +1,5 @@
 diff --git a/luz/src/ui/overlay.cpp b/luz/src/ui/overlay.cpp
-index d114e7a..efaf726 100644
+index d114e7a..85ff017 100644
 --- a/luz/src/ui/overlay.cpp
 +++ b/luz/src/ui/overlay.cpp
 @@ -6,7 +6,10 @@
@@ -37,7 +37,7 @@ index d114e7a..efaf726 100644
  void closeWakeHandle() {
      AcquireSRWLockExclusive(&g_wakeLock);
      HANDLE w = g_wake;
-@@ -46,9 +66,52 @@ struct Device {
+@@ -46,9 +66,56 @@ struct Device {
      ComPtr<IDCompositionDevice> dcomp;
      ComPtr<IDCompositionTarget> dtarget;
      ComPtr<IDCompositionVisual> visual;
@@ -53,8 +53,9 @@ index d114e7a..efaf726 100644
 +    HBITMAP bitmap = nullptr;
 +    HGDIOBJ old = nullptr;
 +    uint32_t* bits = nullptr;
-+    RECT box{};          // the part of the window it covers
-+    POINT at{};          // where that is on the screen
++    int w = 0, h = 0;    // as large as the window, always: a window that changes size flashes white under a compositor
++    RECT box{};          // the part something is drawn on; the rest is clear
++    POINT at{};          // where the window is on the screen
 +    bool valid = false;  // the window shows it
 +    ~Picture() { release(); }
 +    void release() {
@@ -67,8 +68,11 @@ index d114e7a..efaf726 100644
 +        bits = nullptr;
 +        valid = false;
 +    }
-+    bool size(int w, int h) {
++    bool size(int width, int height) {
 +        release();
++        w = width;
++        h = height;
++        box = {};
 +        dc = CreateCompatibleDC(nullptr);
 +        if (!dc) return false;
 +        BITMAPINFO bi{};
@@ -90,7 +94,7 @@ index d114e7a..efaf726 100644
  ComPtr<ID2D1Factory1> g_d2d;
  ComPtr<IDWriteFactory1> g_dw;
  
-@@ -91,7 +154,150 @@ bool bindTarget(Device& d) {
+@@ -91,7 +158,173 @@ bool bindTarget(Device& d) {
      return SUCCEEDED(d.dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &d.target));
  }
  
@@ -174,59 +178,82 @@ index d114e7a..efaf726 100644
 +    return true;
 +}
 +
++// Gives the picture to the window, whose top left goes to AT. DIRTY: the part that changed (null: all of it).
++bool pushPicture(Picture& pic, HWND hwnd, POINT at, const RECT* dirty) {
++    static bool toldFailure = false;
++    POINT src{0, 0};
++    SIZE size{pic.w, pic.h};
++    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    UPDATELAYEREDWINDOWINFO info{sizeof(info)};
++    info.pptDst = &at;
++    info.psize = &size;
++    info.hdcSrc = pic.dc;
++    info.pptSrc = &src;
++    info.pblend = &blend;
++    info.dwFlags = ULW_ALPHA;
++    info.prcDirty = dirty;
++    if (UpdateLayeredWindowIndirect(hwnd, &info)) {
++        pic.at = at;
++        return true;
++    }
++    if (!toldFailure) note("the layered window took no picture", HRESULT_FROM_WIN32(GetLastError()));
++    toldFailure = true;
++    pic.valid = false;
++    return false;
++}
++
++// Nothing to show: the window stays, clear. Hiding it and showing it again would flash.
++void clearPicture(Picture& pic, HWND hwnd) {
++    if (!pic.valid || !pic.bits || IsRectEmpty(&pic.box)) return;
++    GdiFlush();
++    for (LONG y = pic.box.top; y < pic.box.bottom; y++)
++        std::memset(pic.bits + size_t(pic.w) * y + pic.box.left, 0, size_t(pic.box.right - pic.box.left) * 4);
++    const RECT dirty = pic.box;
++    pic.box = {};
++    pushPicture(pic, hwnd, pic.at, &dirty);
++}
++
 +// Reads the finished frame back and gives it to the layered window, whose top left is at ORIGIN on the screen.
 +HRESULT presentWine(Device& d, Picture& pic, HWND hwnd, POINT origin, bool& shown) {
-+    static bool toldFailure = false;
 +    d.ctx->CopyResource(d.staging.Get(), d.texture.Get());
 +    D3D11_MAPPED_SUBRESOURCE m{};
 +    HRESULT hr = d.ctx->Map(d.staging.Get(), 0, D3D11_MAP_READ, 0, &m);
 +    if (FAILED(hr)) return hr;
-+    RECT box{};
-+    if (!drawnBox(m, static_cast<int>(d.w), static_cast<int>(d.h), &box)) {
++    const int w = static_cast<int>(d.w), h = static_cast<int>(d.h);
++    if ((!pic.bits || pic.w != w || pic.h != h) && !pic.size(w, h)) {
 +        d.ctx->Unmap(d.staging.Get(), 0);
-+        if (shown) ShowWindow(hwnd, SW_HIDE);
-+        shown = false;
-+        pic.valid = false;
-+        return S_OK;
++        return E_OUTOFMEMORY;
 +    }
-+    const int bw = box.right - box.left, bh = box.bottom - box.top;
-+    bool changed = !pic.valid || !EqualRect(&box, &pic.box) || !shown;
-+    if (!pic.bits || bw != pic.box.right - pic.box.left || bh != pic.box.bottom - pic.box.top) {
-+        changed = true;
-+        if (!pic.size(bw, bh)) {
-+            d.ctx->Unmap(d.staging.Get(), 0);
-+            return E_OUTOFMEMORY;
-+        }
-+    }
++    // What was drawn on before and what is drawn on now: only there can the picture have changed.
++    RECT box{}, area{};
++    drawnBox(m, w, h, &box);
++    UnionRect(&area, &box, &pic.box);
 +    GdiFlush();
-+    const size_t line = size_t(bw) * 4;
-+    for (int y = 0; y < bh; y++) {
-+        const uint8_t* from = static_cast<const uint8_t*>(m.pData) + size_t(m.RowPitch) * (box.top + y) + size_t(box.left) * 4;
-+        uint32_t* to = pic.bits + size_t(bw) * y;
-+        if (!changed && !std::memcmp(to, from, line)) continue;
++    const size_t line = size_t(area.right - area.left) * 4;
++    RECT dirty{area.left, h, area.right, 0};
++    for (LONG y = area.top; y < area.bottom; y++) {
++        const uint8_t* from = static_cast<const uint8_t*>(m.pData) + size_t(m.RowPitch) * y + size_t(area.left) * 4;
++        uint32_t* to = pic.bits + size_t(w) * y + area.left;
++        if (!std::memcmp(to, from, line)) continue;
 +        std::memcpy(to, from, line);
-+        changed = true;
++        dirty.top = std::min(dirty.top, y);
++        dirty.bottom = y + 1;
 +    }
 +    d.ctx->Unmap(d.staging.Get(), 0);
 +    pic.box = box;
-+    POINT at{origin.x + box.left, origin.y + box.top};
-+    if (!changed && at.x == pic.at.x && at.y == pic.at.y) return S_OK;
-+    // Shown before the picture goes in, and given once more on the next frame: Wine's Wayland driver gives a window
-+    // its surface when it is shown, and drops a picture handed over before that (as in LuzHook's overlay).
-+    const bool first = !shown;
-+    if (first) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-+    shown = true;
-+    POINT src{0, 0};
-+    SIZE size{bw, bh};
-+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-+    if (!UpdateLayeredWindow(hwnd, nullptr, &at, &size, pic.dc, &src, 0, &blend, ULW_ALPHA)) {
-+        if (!toldFailure) note("the layered window took no picture", HRESULT_FROM_WIN32(GetLastError()));
-+        toldFailure = true;
-+        pic.valid = false;
++    if (!shown || !pic.valid) {
++        // The picture goes in before the window is shown (else it shows white first) and again after: Wine's Wayland
++        // driver gives a window its surface when it is shown, and drops what came before that.
++        if (!pushPicture(pic, hwnd, origin, nullptr)) return S_OK;
++        if (!shown) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
++        pic.valid = shown;  // the next frame gives it whole once more
++        shown = true;
++        pushPicture(pic, hwnd, origin, nullptr);
 +        return S_OK;
 +    }
-+    pic.at = at;
-+    pic.valid = !first;
++    const bool moved = origin.x != pic.at.x || origin.y != pic.at.y;
++    if (moved) pushPicture(pic, hwnd, origin, nullptr);
++    else if (dirty.bottom > dirty.top) pushPicture(pic, hwnd, origin, &dirty);
 +    return S_OK;
 +}
 +
@@ -241,7 +268,7 @@ index d114e7a..efaf726 100644
      d = Device{};
      const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
                                          D3D_FEATURE_LEVEL_10_0};
-@@ -134,6 +340,7 @@ bool create(Device& d, HWND hwnd, UINT w, UINT h) {
+@@ -134,6 +367,7 @@ bool create(Device& d, HWND hwnd, UINT w, UINT h) {
  }
  
  bool resize(Device& d, UINT w, UINT h) {
@@ -249,7 +276,7 @@ index d114e7a..efaf726 100644
      d.dc->SetTarget(nullptr);
      d.target.Reset();
      if (FAILED(d.swap->ResizeBuffers(2, w, h, DXGI_FORMAT_UNKNOWN, 0))) return false;
-@@ -157,9 +364,11 @@ DWORD WINAPI run(void*) {
+@@ -157,9 +391,11 @@ DWORD WINAPI run(void*) {
      wc.hInstance = inst;
      wc.lpszClassName = kClass;
      RegisterClassExW(&wc);
@@ -264,7 +291,7 @@ index d114e7a..efaf726 100644
      if (!hwnd) {
          if (Painter* p = g_painter.exchange(nullptr, std::memory_order_acq_rel)) {
              p->onStop();
-@@ -171,10 +380,13 @@ DWORD WINAPI run(void*) {
+@@ -171,10 +407,13 @@ DWORD WINAPI run(void*) {
          g_started.store(false, std::memory_order_release);
          FreeLibraryAndExitThread(g_self, 1);
      }
@@ -279,7 +306,7 @@ index d114e7a..efaf726 100644
      bool haveDevice = false, shown = false;
      HWND game = nullptr;
      ULONGLONG lastFind = 0;
-@@ -199,9 +411,16 @@ DWORD WINAPI run(void*) {
+@@ -199,9 +438,16 @@ DWORD WINAPI run(void*) {
              game = findGame(hwnd);
              lastFind = tick;
          }
@@ -297,15 +324,21 @@ index d114e7a..efaf726 100644
                      GetForegroundWindow() == game;
          RECT client{};
          POINT origin{};
-@@ -215,6 +434,7 @@ DWORD WINAPI run(void*) {
+@@ -211,9 +457,12 @@ DWORD WINAPI run(void*) {
+             show = client.right > 64 && client.bottom > 64;
+         }
+         if (!show) {
+-            if (shown) {
++            if (wine && shown && game && !IsIconic(game) && GetForegroundWindow() == game) {
++                clearPicture(picture, hwnd);
++            } else if (shown) {
                  ShowWindow(hwnd, SW_HIDE);
                  shown = false;
++                picture.valid = false;
              }
-+            picture.valid = false;
              if (g_quit.load(std::memory_order_acquire)) break;
              if (HANDLE wakeH = currentWakeHandle()) WaitForSingleObject(wakeH, 100);
-             else Sleep(25);
-@@ -236,9 +456,12 @@ DWORD WINAPI run(void*) {
+@@ -236,9 +485,12 @@ DWORD WINAPI run(void*) {
              if (!resize(dev, w, h)) haveDevice = false;
          }
          if (!haveDevice || g_quit.load(std::memory_order_acquire)) continue;
@@ -321,7 +354,7 @@ index d114e7a..efaf726 100644
  
          QueryPerformanceCounter(&now);
          double t = static_cast<double>(now.QuadPart - t0.QuadPart) / freq.QuadPart;
-@@ -251,8 +474,16 @@ DWORD WINAPI run(void*) {
+@@ -251,8 +503,16 @@ DWORD WINAPI run(void*) {
          dev.dc->SetTransform(D2D1::Matrix3x2F::Identity());
          HRESULT hr = dev.dc->EndDraw();
          g.glass.x -= ox;
