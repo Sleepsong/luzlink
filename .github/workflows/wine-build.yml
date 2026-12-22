@@ -1,0 +1,51 @@
+# LuzLink.asi with a menu that also draws under Wine and Proton (patches/wine-overlay.patch, for the luz repository).
+name: wine-build
+on:
+  push:
+    branches: [wine-overlay]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: Keep line endings as they are
+        run: git config --global core.autocrlf false
+      - name: Checkout LuzLink
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: luzlink
+      - name: Checkout Luz (LuzHook SDK & luzui), pinned
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: acuteflower/luz
+          ref: 75552ffa9edd22dd9d8b24320453223f8d3c0744
+          path: luzhook
+      - name: Apply the Wine patch
+        working-directory: luzhook
+        run: git apply --ignore-whitespace ../luzlink/patches/wine-overlay.patch
+      - name: Build LuzHook
+        working-directory: luzhook
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target LuzHook
+      - name: Build LuzLink
+        working-directory: luzlink
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DLUZHOOK_DIR="../luzhook"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+      - name: Offline tests
+        working-directory: luzlink
+        run: powershell -ExecutionPolicy Bypass -File tools\test.ps1
+      - name: Checksum
+        working-directory: luzlink
+        run: Get-FileHash build\Release\LuzLink.asi -Algorithm SHA256 | Format-List
+      - name: Upload LuzLink.asi
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuzLink-wine
+          path: luzlink/build/Release/LuzLink.asi
+          if-no-files-found: error
