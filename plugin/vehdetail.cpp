@@ -329,7 +329,7 @@ void VehicleDetailController::onDetail(const VehicleDetailState& st, const Share
     VehicleApplyCommand cmd;
     if (!sync_.onRemoteDetail(st, meta.mine, now, cmd)) return;
     if (!meta.mine && exists(meta.ref)) {
-        configureCopyVulnerability(meta.ref, st.kind);
+        configureCopyVulnerability(meta.ref, st.kind, attacking_);
         applyCommand(meta.ref, st.kind, cmd);
     }
 }
