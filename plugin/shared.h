@@ -229,7 +229,7 @@ private:
     // What the last look at the host's traffic found (one log line every 10 s).
     struct TrafficSeen {
         unsigned scanned = 0, extra = 0, moving = 0, movingShared = 0, ownSpeed = 0, noDriver = 0;
-        unsigned mission = 0, unknownType = 0, player = 0, offered = 0, far = 0, occupied = 0, closest = 9999;
+        unsigned mission = 0, unknownType = 0, player = 0, offered = 0, tooFar = 0, occupied = 0, closest = 9999;
     };
     TrafficSeen trafficSeen_{};
     // Every car around: the scanner's, and those only the game's own list of nearby cars has.

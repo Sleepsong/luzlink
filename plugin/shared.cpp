@@ -1850,7 +1850,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
             gc.kind = Thing::Vehicle;
             gc.distM = length(vpos - here);
             if (gc.distM > pop_.config().guestCleanupRadius) {
-                ++trafficSeen_.far;
+                ++trafficSeen_.tooFar;
                 return;
             }
             gc.popType = unknownDriven ? 5u : popType;
@@ -2445,7 +2445,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                           "%u type, %u far, %u occupied; cleaned %u",
                           cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
                           unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
-                          t.far, t.occupied, unsigned(pop_.stats().guestCleaned));
+                          t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned));
         }
         logLine(line);
     }
