@@ -589,6 +589,25 @@ Description SharedWorld::readDescription(Entity e, Thing kind, bool mission, boo
     return d;
 }
 
+int SharedWorld::calmPolice(Entity target) {
+    if (!exists(target)) return 0;
+    const Vec3 at = position(target);
+    int calmed = 0;
+    for (const auto& h : swissScanner_.peds()) {
+        if (calmed >= 24) break;
+        if (length(Vec3{h.posX, h.posY, h.posZ} - at) > 150.f || !exists(h.entity) || h.entity == target) continue;
+        const NetId id = idOf(h.entity);
+        const auto* s = id ? sync_.find(id) : nullptr;
+        if (s && !s->mine) continue;
+        if (!ecs::isPedACopSafe(h.entity) || PED::IS_PED_DEAD_OR_DYING(h.entity, TRUE) ||
+            !PED::IS_PED_IN_COMBAT(h.entity, target))
+            continue;
+        TASK::CLEAR_PED_TASKS(h.entity, FALSE, FALSE);
+        ++calmed;
+    }
+    return calmed;
+}
+
 float SharedWorld::nearestPolice(uint32_t now, Vec3 here) {
     if (policeAt_ && timeDiff(now, policeAt_) < 1000) return policeDist_;
     policeAt_ = now ? now : 1u;

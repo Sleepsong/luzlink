@@ -105,6 +105,8 @@ public:
     // S8.3: expand Host mission entity adoption & visibility from 60/80 m up to 250 m while a mission runs.
     // Metres to the closest living officer, 9999 none around, -1 not known. Looks once a second.
     float nearestPolice(uint32_t now, Vec3 here);
+    // This game's officers fighting TARGET stop; returns how many.
+    int calmPolice(Entity target);
     void setMissionActive(bool active) { missionActive_ = active; }
     void setMissionRange(bool active, float farRangeM = 250.f);
     uint16_t farMissionCount() const { return farMissionCount_; }

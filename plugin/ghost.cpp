@@ -3892,6 +3892,18 @@ void Ghost::tick() {
                     [this](const std::string& t, bool pop, int tone) { say(t, pop, tone); },
                     [this]() { return flyToPartner(); });
                 const auto dwAfter = downed_.info().stats;
+                static uint32_t calmAt = 0;
+                if ((downed_.localDowned() || downed_.peerDowned()) && (!calmAt || timeDiff(now, calmAt) >= 500)) {
+                    calmAt = now ? now : 1u;
+                    int calmed = 0;
+                    if (downed_.localDowned()) calmed += shared_.calmPolice(lfTop.me);
+                    if (downed_.peerDowned()) calmed += shared_.calmPolice(puppet_.ped());
+                    static int calmLogs = 0;
+                    if (calmed && calmLogs < 20) {
+                        ++calmLogs;
+                        game::shareLog(("LuzLink: downed: " + std::to_string(calmed) + " officers told to stop").c_str());
+                    }
+                }
                 if (dwAfter.revivesReceived != dwBefore.revivesReceived ||
                     dwAfter.revivesGiven != dwBefore.revivesGiven ||
                     (dwAfter.coopRespawns != dwBefore.coopRespawns && !sky_.active())) {

@@ -60,7 +60,29 @@ void DownedController::load(const std::wstring& iniPath) {
     logLine(line);
 }
 
+void DownedController::quietPolice(bool meDown, bool peerDown, Entity me, Entity puppet) {
+    constexpr uint64_t kPoliceIgnorePlayer = 0x3CDC5451252F7504ull, kLawIgnorePed = 0x3C5C1656AED113D2ull;
+    if (ignoredMe_.valid() && (!meDown || ignoredMe_ != me)) {
+        if (exists(ignoredMe_) && nativeExists(kPoliceIgnorePlayer)) PLAYER::SET_POLICE_IGNORE_PLAYER(ignoredMe_, FALSE);
+        ignoredMe_ = {};
+    }
+    if (ignoredPuppet_.valid() && (!peerDown || ignoredPuppet_ != puppet)) {
+        if (exists(ignoredPuppet_) && nativeExists(kLawIgnorePed)) LAW::_SET_LAW_IGNORE_PED(ignoredPuppet_, FALSE);
+        ignoredPuppet_ = {};
+    }
+    if (meDown && !ignoredMe_.valid() && exists(me) && nativeExists(kPoliceIgnorePlayer)) {
+        PLAYER::SET_POLICE_IGNORE_PLAYER(me, TRUE);
+        ignoredMe_ = me;
+        shareLog("LuzLink: downed: police leave this player alone");
+    }
+    if (peerDown && !ignoredPuppet_.valid() && exists(puppet) && nativeExists(kLawIgnorePed)) {
+        LAW::_SET_LAW_IGNORE_PED(puppet, TRUE);
+        ignoredPuppet_ = puppet;
+    }
+}
+
 void DownedController::restoreAllPlayerGuards() {
+    quietPolice(false, false, {}, {});
     const Entity me = activeLocalPed();
     const int pid = activeLocalPlayerId();
     if (downLocksActive_ || graceInvincible_) {
@@ -309,6 +331,7 @@ void DownedController::tick(Link& link, uint32_t now, bool connected, bool suspe
         }
     }
 
+    quietPolice(localDowned(), peerDowned(), activeLocalPed(), puppet);
     const DownedDrain drain = sync_.tick(now, giveUpHeld, reviveHeld, distToPeerM, myPos);
     for (const auto& ev : drain.outgoing) link.post(encodeEvent(ev));
     if (notify && (!drain.noticeEn.empty() || !drain.noticeDe.empty())) {

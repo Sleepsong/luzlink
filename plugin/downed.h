@@ -59,6 +59,9 @@ public:
 
 private:
     void restoreAllPlayerGuards();
+    // The police leave whoever lies on the ground alone, and take notice again once they are up.
+    void quietPolice(bool meDown, bool peerDown, Entity me, Entity puppet);
+    Entity ignoredMe_{}, ignoredPuppet_{};
     void executeAction(const DownedAction& act, Entity me, uint32_t now, bool havePeerPos, Vec3 peerPos,
                        const SkyRespawnFn& triggerSkyRespawn);
 
