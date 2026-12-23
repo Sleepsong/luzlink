@@ -55,6 +55,7 @@ private:
     bool host_ = true;
     bool needInitialSnapshot_ = false;
     bool mismatchNotified_ = false;
+    int interiorLogs_ = 0;
     uint32_t nextScanMs_ = 0;
     uint32_t nextRetrySetsMs_ = 0;
     IplSliceAccumulator iplSlice_;

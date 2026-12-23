@@ -249,6 +249,12 @@ void WorldStateController::applyOps(const WorldStateApplyOps& ops, bool recordBa
                 INTERIOR::DEACTIVATE_INTERIOR_ENTITY_SET(iid, static_cast<int>(s.setHash), TRUE);
         }
     };
+    if (recordBaseline && !(ops.activateSets.empty() && ops.deactivateSets.empty()) && interiorLogs_ < 40 && ++interiorLogs_) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "LuzLink: interior furniture from the partner: %zu on, %zu off",
+                      ops.activateSets.size(), ops.deactivateSets.size());
+        shareLog(line);
+    }
     for (const auto& s : ops.activateSets) applySet(s, true);
     for (const auto& s : ops.deactivateSets) applySet(s, false);
 }
@@ -430,9 +436,16 @@ void WorldStateController::tick(Link& link, uint32_t now, bool suspended) {
                 std::array<uint32_t, 64> setBuf{};
                 const int nSets = readInteriorSets(curIid, setBuf.data(), static_cast<int>(setBuf.size()));
                 if (nSets >= 0) {
+                    const bool firstTime = hostInteriors_.find(curIid) == hostInteriors_.end();
                     RememberedInterior& ri = hostInteriors_[curIid];
                     ri.interiorId = curIid;
-                    ri.anchorPos = setAnchor;
+                    if (firstTime) ri.anchorPos = setAnchor;  // stays: it is the room's name for the guest
+                    if (firstTime || static_cast<size_t>(nSets) != ri.activeSets.size()) {
+                        char line[160];
+                        std::snprintf(line, sizeof(line), "LuzLink: interior %d at (%.0f, %.0f, %.0f): %d furniture sets on, told the partner",
+                                      curIid, ri.anchorPos.x, ri.anchorPos.y, ri.anchorPos.z, nSets);
+                        if (interiorLogs_ < 40 && ++interiorLogs_) logLine(line);
+                    }
                     ri.lastSeenMs = now;
                     ri.activeSets.clear();
                     const int take = std::min<int>(nSets, static_cast<int>(setBuf.size()));

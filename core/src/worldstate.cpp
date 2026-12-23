@@ -315,6 +315,18 @@ void WorldStateSync::recordGuestSetBaseline(const InteriorSetEntry& entry, bool 
     guestSetBaseline_.try_emplace(makeInteriorSetKey(entry.anchorPos, entry.setHash), base);
 }
 
+namespace {
+// The host names a room by where it stood in it. Walking on gives the same furniture a new name and takes back the old
+// one: "off" came last, and the guest's room was empty. Off counts only when no other name for it, nearby, is still on.
+void dropRenamedSets(const std::map<InteriorSetKey, InteriorSetEntry>& sets, std::vector<InteriorSetEntry>& off) {
+    std::erase_if(off, [&](const InteriorSetEntry& o) {
+        return std::any_of(sets.begin(), sets.end(), [&](const auto& it) {
+            return it.second.active && it.second.setHash == o.setHash && length(it.second.anchorPos - o.anchorPos) < 80.f;
+        });
+    });
+}
+}  // namespace
+
 bool WorldStateSync::onRemoteEvent(const WorldStateEvent& ev, WorldStateApplyOps& outOps) {
     outOps = {};
     if (host_ || !cfg_.enabled) return false;
@@ -361,6 +373,7 @@ bool WorldStateSync::onRemoteEvent(const WorldStateEvent& ev, WorldStateApplyOps
             }
         }
 
+        dropRenamedSets(nextSets, outOps.deactivateSets);
         ipls_ = std::move(nextIpls);
         sets_ = std::move(nextSets);
         epoch_ = ev.epoch;
@@ -402,6 +415,7 @@ bool WorldStateSync::onRemoteEvent(const WorldStateEvent& ev, WorldStateApplyOps
         }
     }
 
+    dropRenamedSets(sets_, outOps.deactivateSets);
     seq_ = ev.seq;
     hostStoryDigest_ = ev.storyDigest;
     ++diffsRecv_;

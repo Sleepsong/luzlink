@@ -300,7 +300,17 @@ void DownedController::tick(Link& link, uint32_t now, bool connected, bool suspe
         if (sync_.localPhase() == DownedPhase::Alive) {
             const bool inVeh = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) != FALSE;
             if (engineDead) {
-                sync_.triggerLocalDown(myPos, now, true, false, inVeh);
+                // Under fire from several officers the last hit takes more than is left between two looks. On foot that is
+                // no reason to be moved across the map to the partner: lie down here and wait to be helped up.
+                if (!inVeh && sync_.peerPhase() == DownedPhase::Alive && nativeExists(kResurrectPed)) {
+                    PED::RESURRECT_PED(me);
+                    ENTITY::SET_ENTITY_HEALTH(me, thresh, Entity{}, FALSE, FALSE);
+                    ENTITY::SET_ENTITY_INVINCIBLE(me, TRUE);
+                }
+                const bool stillDead = ENTITY::IS_ENTITY_DEAD(me) != FALSE || PED::IS_PED_DEAD_OR_DYING(me, TRUE) != FALSE;
+                shareLog(stillDead ? "LuzLink: downed: killed outright, back beside the partner"
+                                   : "LuzLink: downed: killed outright, lying down here instead");
+                sync_.triggerLocalDown(myPos, now, stillDead, false, inVeh);
             } else if (hp <= thresh) {
                 // F6 pre-Wasted clamp: grab invincibility immediately on the same tick before draining.
                 ENTITY::SET_ENTITY_HEALTH(me, thresh, Entity{}, FALSE, FALSE);
