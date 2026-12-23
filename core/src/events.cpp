@@ -58,7 +58,7 @@ std::vector<uint8_t> encodeEvent(const ProbeEvent& e, bool echo) {
 
 std::vector<uint8_t> encodeEvent(const NoticeEvent& e) {
     Writer w = head(Ev::Notice);
-    w.str(e.text.substr(0, 200));
+    w.str(e.text.substr(0, e.text.rfind("#log ", 0) == 0 ? 600 : 200));
     return w.bytes();
 }
 

@@ -430,7 +430,7 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
                 std::snprintf(line, sizeof(line), "LuzLink: doors of car %u (%s): %02X, was %02X; bonnet %.2f, boot %.2f",
                               unsigned(e.id), e.mine ? "yours" : "the partner's", open, fresh ? 0 : seen->second, ratio[4],
                               ratio[5]);
-                logLine(line);
+                shareLog(line);
             }
             seen->second = open;
             if (e.mine) continue;

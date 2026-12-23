@@ -106,7 +106,11 @@ void wakeLead(Entity shell, uint64_t model);
 
 // Deletes an entity this script created (DELETE_ENTITY takes a pointer to the 16-byte reference and clears it).
 // False when the game kept it (not ours): it is then moved away, hidden and released.
+// Into this player's log and, as a guest, into the host's as well: one log then tells of both games.
+void shareLog(const char* line);
+bool takeSharedLog(std::string& out);  // the next line to send, for ghost.cpp
 bool deleteEntity(Entity& e);
+unsigned undeletable();  // how many the game would not delete so far
 // This player stands on (or climbs) vehicle V, without sitting in it.
 bool standsOn(Entity ped, Entity v);
 // The seat PED sits in, -1 the driver's, -2 none. Asked of the car, seat by seat: the check that used to stand before

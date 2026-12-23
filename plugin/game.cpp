@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <cstdlib>
 #include <unordered_map>
 
@@ -143,6 +144,22 @@ WarmState prewarmModel64(uint64_t modelKey, uint32_t nowMs, uint32_t timeoutMs) 
     return WarmState::Loading;
 }
 
+namespace {
+std::deque<std::string> g_sharedLog;
+}
+
+void shareLog(const char* line) {
+    logLine(line);
+    if (g_sharedLog.size() < 48) g_sharedLog.emplace_back(line);
+}
+
+bool takeSharedLog(std::string& out) {
+    if (g_sharedLog.empty()) return false;
+    out = std::move(g_sharedLog.front());
+    g_sharedLog.pop_front();
+    return true;
+}
+
 bool modelReady(uint64_t modelKey) {
     return modelKey && nativeExists(kHasModelLoaded) && lh::invoke<BOOL>(kHasModelLoaded, modelKey) != FALSE;
 }
@@ -216,6 +233,11 @@ bool standsOn(Entity ped, Entity v) {
     return above && ENTITY::IS_ENTITY_TOUCHING_ENTITY(ped, v);
 }
 
+namespace {
+unsigned g_undeletable = 0;
+}
+unsigned undeletable() { return g_undeletable; }
+
 bool deleteEntity(Entity& e) {
     if (!e.valid()) return true;
     entityUntrack(e);  // LuzHook need not clean it up on a reload any more
@@ -229,6 +251,7 @@ bool deleteEntity(Entity& e) {
         e = Entity{};
         return true;
     }
+    ++g_undeletable;
     // Not ours to delete (the game checks the creating script): out of sight and released instead. Never a vehicle with
     // this player close by: without collision it sinks through the ground, and whoever is on it sinks with it.
     {
@@ -1142,7 +1165,7 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                         char b[160];
                         std::snprintf(b, sizeof(b), "LuzLink: puppet: not in seat %d of car %u after %u tries", seat,
                                       unsigned(s.vehicle), warpFails_);
-                        logLine(b);
+                        shareLog(b);
                     }
                     lastWarpRetryAt_ = bNow ? bNow : 1u;
                     boarding_ = {natural ? static_cast<NetId>(s.vehicle) : NetId{0}, seat,

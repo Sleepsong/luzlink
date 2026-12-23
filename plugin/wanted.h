@@ -37,6 +37,8 @@ public:
     void reportCrime(uint8_t minStars, Vec3 crimePos, uint32_t now);
     // S6.5: clears the host's wanted level once both coupled players are hidden/disguised & unseen.
     void clearCoupledEscape();
+    // How far the police are (-1 not known) and whether this player only rides along.
+    void setPolice(float nearestM, bool passenger) { policeM_ = nearestM, passenger_ = passenger; }
 
     // Runs once per script tick during an active session.
     void tick(Link& link, uint32_t now, const PedState* peer, Entity puppet, bool sameVehicle, bool suspended,
@@ -56,6 +58,9 @@ private:
 
     WantedConfig cfg_{};
     WantedSync sync_{true};
+    float policeM_ = -1.f;
+    bool passenger_ = false;
+    uint32_t quietSince_ = 0, wantedLogAt_ = 0;
     bool shareCops_ = false;
     bool targetPuppet_ = false;
 

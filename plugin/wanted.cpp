@@ -252,6 +252,25 @@ void WantedController::tick(Link& link, uint32_t now, const PedState* peer, Enti
         }
     }
 
+    // Riding in the partner's car this game never lets go: it does not see us drive, only a car it is told about that
+    // keeps bumping into its own traffic. So it is over here once no officer has been anywhere near for a while.
+    if (in.localStars == 0 || !passenger_ || !sync_.stats().host || !sameVehicle || suspended || policeM_ < 180.f) quietSince_ = 0;
+    else if (!quietSince_) quietSince_ = now ? now : 1u;
+    if (in.localStars > 0 && (!wantedLogAt_ || timeDiff(now, wantedLogAt_) >= 10000)) {
+        wantedLogAt_ = now ? now : 1u;
+        char line[160];
+        std::snprintf(line, sizeof(line), "LuzLink: wanted: %u stars, %s, police %.0f m away, %s, quiet for %d s",
+                      unsigned(in.localStars), in.localSpotted ? "seen" : "not seen", policeM_,
+                      passenger_ ? "passenger" : "not a passenger", quietSince_ ? timeDiff(now, quietSince_) / 1000 : 0);
+        shareLog(line);
+    }
+    if (quietSince_ && timeDiff(now, quietSince_) >= (in.localStars >= 3 ? 35000 : 20000) &&
+        nativeExists(kClearPlayerWantedLevel)) {
+        quietSince_ = 0;
+        PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+        shareLog("LuzLink: wanted: no police around for a while, over");
+    }
+
     const WantedCommands cmd = sync_.tick(in, cfg_);
 
     for (const WantedEvent& ev : cmd.outgoing) {

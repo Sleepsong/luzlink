@@ -909,6 +909,10 @@ void Ghost::takeEvent(const std::vector<uint8_t>& msg, uint32_t now) {
     }
     case Ev::Notice: {
         NoticeEvent n;
+        if (decodeEvent(msg, n) && n.text.rfind("#log ", 0) == 0) {
+            logLine(("PARTNER " + n.text.substr(5)).c_str());
+            break;
+        }
         if (decodeEvent(msg, n)) say((status_.peerName.empty() ? "partner" : status_.peerName) + ": " + n.text, true);
         break;
     }
@@ -3819,6 +3823,7 @@ void Ghost::tick() {
                     sameVeh = true;
             }
             WantedNotice wNotice = WantedNotice::None;
+            wanted_.setPolice(shared_.nearestPolice(now, lfTop.myPos), lfTop.inVehicle && lfTop.mySeat != kSeatDriver);
             wanted_.tick(link_, now, peds_.newest(), puppet_.ped(), sameVeh, suspended, &wNotice);
             if (wNotice == WantedNotice::CoupledJoin) {
                 const uint8_t st = wanted_.info().stats.authStars;
@@ -3840,6 +3845,14 @@ void Ghost::tick() {
             const NetId curCarId = myCar.valid() ? shared_.idOf(myCar) : 0;
             const bool allowTakeover =
                 vehCtrl_.config().autoTakeover && !(curCarId != 0 && vehOwner_.peerPersonalBlocksDriving(curCarId));
+            {
+                std::string line;
+                for (int k = 0; k < 3 && game::takeSharedLog(line); ++k) {
+                    NoticeEvent n;
+                    n.text = "#log " + line.substr(0, 590);
+                    if (guest_ && link_.state() == Link::State::Connected) link_.post(encodeEvent(n));
+                }
+            }
             shared_.setMissionActive(mission_.active());
             shared_.setMissionRange(mission_.active() && mission_.config().farMissionEntities, 250.f);
             {

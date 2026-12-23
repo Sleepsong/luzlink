@@ -589,6 +589,20 @@ Description SharedWorld::readDescription(Entity e, Thing kind, bool mission, boo
     return d;
 }
 
+float SharedWorld::nearestPolice(uint32_t now, Vec3 here) {
+    if (policeAt_ && timeDiff(now, policeAt_) < 1000) return policeDist_;
+    policeAt_ = now ? now : 1u;
+    policeDist_ = 9999.f;
+    if (!swissScanner_.ready()) return policeDist_ = -1.f;  // not known
+    for (const auto& h : swissScanner_.peds()) {
+        const float d = length(Vec3{h.posX, h.posY, h.posZ} - here);
+        if (d < policeDist_ && exists(h.entity) && ecs::isPedACopSafe(h.entity) &&
+            !PED::IS_PED_DEAD_OR_DYING(h.entity, TRUE))
+            policeDist_ = d;
+    }
+    return policeDist_;
+}
+
 bool SharedWorld::applyDescription(Entity e, const Description& d, std::string* methodOut) const {
     if (!exists(e)) return false;
     if (d.kind == Thing::Object || d.kind == Thing::Pickup) {
@@ -1254,7 +1268,7 @@ bool SharedWorld::applyRemotePedDamage(NetId id, float effectiveDamage, uint32_t
     const bool wasDead = PED::IS_PED_DEAD_OR_DYING(ped, TRUE) != FALSE || ENTITY::IS_ENTITY_DEAD(ped) != FALSE;
     outPos = position(ped);
     outIsCop = ecs::isPedACopSafe(ped);
-    if (wasDead) return true;
+    if (wasDead) return false;  // no second crime for shooting at a body
 
     const int intDmg = std::clamp(static_cast<int>(std::lround(effectiveDamage)), 1, 2000);
     const int hpBefore = ENTITY::GET_ENTITY_HEALTH(ped);
@@ -1421,7 +1435,7 @@ void SharedWorld::logLooks(const char* whose, NetId id, Entity e, const Descript
                   "put on again %u times",
                   whose, unsigned(id), static_cast<unsigned long long>(want.model), law ? " POLICE" : "", want.baseItem, base,
                   want.presetHash, preset, want.modItems.size(), items, missing, tries);
-    logLine(line);
+    shareLog(line);
 }
 
 void SharedWorld::dropSpawn(Binding& b) {
@@ -2568,7 +2582,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             else ++waiting;
         }
         const auto& t = trafficSeen_;
-        char line[512];
+        char line[640];
         if (host_) {
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: sharing %u cars (%u moving), %u people; found %u+%u cars, %u odd, %u move "
@@ -2580,13 +2594,14 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             std::snprintf(line, sizeof(line),
                           "LuzLink: traffic: host shares %u cars (%u moving), %u people; %u cars here, %u waiting, %u "
                           "failed; found %u+%u cars, %u odd, %u move (%u the host's, closest other %u m); kept: %u mission, "
-                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m; %u drive without a driver; people here %u, made anew %u, shown again %u; models too slow %u",
+                          "%u type, %u far, %u occupied; cleaned %u; farthest here %.0f m; %u drive without a driver; people here %u, made anew %u, shown again %u; models too slow %u, making refused %u, never finished %u, not removable %u; mode %s",
                           cars, moving, peds, here2, waiting, unsigned(spawnFailures_), t.scanned, t.extra,
                           unsigned(swissScanner_.odd()), t.moving, t.movingShared, t.closest, t.mission, t.unknownType,
                           t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest, empty,
-                          pedsHere, revived_, unhidden_, modelFailures_);
+                          pedsHere, revived_, unhidden_, modelFailures_, spawnRefused_, spawnLost_, undeletable(),
+                          pop_.mode() == PopulationMode::NearShared ? "shared" : "split");
         }
-        logLine(line);
+        shareLog(line);
     }
 
     // Release bindings whose remote entity was deleted or hidden.
@@ -2655,6 +2670,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                         b.spawnModel = 0;
                         b.retry = now + 5000;
                         ++spawnFailures_;
+                        ++spawnLost_;
                     } else {
                         ++activeAsync;
                         if (s.desc.kind == Thing::Ped) ++activePeds;
@@ -2716,6 +2732,9 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 continue;
             }
             const auto f = sampleFrame(*s, renderTime, 250u);
+            // Shared from far off so that its model is loaded in time, but made only where the game has the world loaded:
+            // farther out the game may never finish making it, and every such attempt keeps one of its few places.
+            if (s->priority == EntityPriority::Ambient && length(f.pos - here) > 225.f) continue;
             if (hasAsyncSpawn) {
                 const Vector3 gp = toGame(f.pos);
                 const float hdg = f.rot.z * (kPi / 180.f);
@@ -2731,6 +2750,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     ++startedThisTick;
                 } else {
                     b.retry = now + 2000;
+                    ++spawnRefused_;
                 }
             } else {
                 bool loading = false;
@@ -3142,7 +3162,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                         char line[128];
                         std::snprintf(line, sizeof(line), "LuzLink: body %u: you move it%s, asking for it", unsigned(id),
                                       held ? " (carried)" : "");
-                        logLine(line);
+                        shareLog(line);
                     }
                     b.asked = now;
                 }
