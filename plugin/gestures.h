@@ -30,7 +30,9 @@ struct GestureReader {
 
 // Owned by the puppet, stopped before the body is handed back to the player.
 class GesturePlayer {
+public:
     Entity prop() const { return propEnt_; }  // what the figure holds
+private:
     Animation active_{};
     uint32_t requestedAt_ = 0, renewed_ = 0, startedAt_ = 0, loggedFailSerial_ = 0;
     uint32_t stateAt_ = 0, restKey_ = 0, bittenAt_ = 0;
