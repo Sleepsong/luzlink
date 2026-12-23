@@ -76,6 +76,7 @@ void DamageController::load(const std::wstring& iniPath) {
 }
 
 void DamageController::reset(bool host, uint32_t now) {
+    hitByMe_.clear();
     sync_.reset(host, now);
     prevMeleeAction_ = false;
     prevStealthKill_ = false;
@@ -243,7 +244,30 @@ void DamageController::pollRemotePedHits(const SharedWorld& shared, Entity me, u
     shared.forEachRemotePed([&](NetId netId, Entity ped, Vec3 pedPos) {
         // All of them: with a limit, whoever came late in the list could be shot dead here and never be hit there.
         if (length(pedPos - myPos) > 200.f) return;
-        if (ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(ped, me, FALSE, FALSE) == FALSE) return;
+        if (ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(ped, me, FALSE, FALSE) == FALSE) {
+            // Somebody hit may fall only after the hit was told. Without a word of it the owner's lives on, and this body
+            // is replaced by a living one. Said again until the owner confirms.
+            const auto hit = hitByMe_.find(netId);
+            if (hit == hitByMe_.end()) return;
+            if (timeDiff(now, hit->second.at) > 15000) {
+                hitByMe_.erase(hit);
+                return;
+            }
+            if (PED::IS_PED_DEAD_OR_DYING(ped, TRUE) == FALSE || hit->second.told >= 5 ||
+                (hit->second.told && timeDiff(now, hit->second.toldAt) < 700))
+                return;
+            ++hit->second.told;
+            hit->second.toldAt = now;
+            sync_.queueLocalHit(DamageTarget::SharedPed, netId, hit->second.weapon, hit->second.bone, 1000.f, pedPos, Vec3{},
+                                false, false, now);
+            if (hitLogs_ < 60 && ++hitLogs_) {
+                char line[96];
+                std::snprintf(line, sizeof(line), "LuzLink: combat: ped #%u fell after my hit, telling the owner (%d)",
+                              unsigned(netId), int(hit->second.told));
+                shareLog(line);
+            }
+            return;
+        }
 
         alignas(16) uint32_t weaponBuf[4] = {};
         float dmg = ENTITY::_GET_LAST_DAMAGE_DEALT_BY_ENTITY(ped, me, reinterpret_cast<uint64_t>(weaponBuf));
@@ -259,6 +283,7 @@ void DamageController::pollRemotePedHits(const SharedWorld& shared, Entity me, u
         ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(ped);
         // No CLEAR_PED_LAST_DAMAGE_BONE: in VI that hash is _CLEAR_PED_PATH_PROFILE_OVERRIDE (natives check 2026-12-13).
 
+        hitByMe_[netId] = {now, 0, weapon, bone, 0};
         const bool melee = inMelee || isMeleeWeapon(weapon);
         const bool takedown = nativeExists(kIsPedBeingStealthKilled) && PED::IS_PED_BEING_STEALTH_KILLED(ped) != FALSE;
         const Vec3 impulse = directionImpulse(myPos, pedPos, melee ? 5.f : 3.5f, melee ? 1.2f : 0.6f);

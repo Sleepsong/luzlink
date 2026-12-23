@@ -139,12 +139,21 @@ struct FallbackPendingCol {
 FallbackPendingCol g_fbPendingOutfits[16];
 
 // Staged outfits: the clothes are put on once, after the game has loaded them, instead of at once and again after.
-// Under Wine/Proton the first way crashed the game (larp-image+0x558F1EA, its allocator) each time a partner's clothes
-// were applied. [appearance] staged=: -1 under Wine only (default), 0 never, 1 always.
-bool g_staged = false;
-// [appearance] kits=1: the exact clothes, by the calls above that crashed the game for both players. Without it only the
-// outfit as a whole is put on, by a call that does not load anything on the side.
-bool g_kits = false;
+// The first way crashed the game (its allocator) on Proton and on Windows alike, a quarter of a second after a partner's
+// clothes were put on. [appearance] staged=: 1 always (default), 0 never.
+bool g_staged = true;
+// [appearance] kits=: 1 (default) the exact clothes, piece by piece. 0 only an outfit as a whole, which the two leads do
+// not have: theirs reads 0.
+bool g_kits = true;
+// Written to the ini while clothes are being put on and taken out after. Still there at the start: the game went down in
+// between, and the clothes stay off until the user sets kits_crashed=0.
+std::wstring g_ini;
+bool g_marked = false;
+void markDressing(bool on) {
+    if (on == g_marked || g_ini.empty()) return;
+    g_marked = on;
+    WritePrivateProfileStringW(L"appearance", L"dressing", on ? L"1" : L"0", g_ini.c_str());
+}
 int g_stagedLogs = 0;
 constexpr uint64_t kStagedLoadMs = 10000;  // how long the clothes may take to load
 constexpr uint64_t kStagedHoldMs = 1500;   // how long the collection is kept after they are put on
@@ -156,7 +165,7 @@ void stagedLog(const char* what, int col, uint64_t value) {
     char b[160];
     std::snprintf(b, sizeof(b), "LuzLink: outfit (staged): %s, collection %d (0x%llX)", what, col,
                   static_cast<unsigned long long>(value));
-    logLine(b);
+    shareLog(b);
 }
 
 void fbReleaseSlot(FallbackPendingCol& s) {
@@ -206,6 +215,11 @@ void fbPumpPendingOutfits(const Ped* releaseForPed) {
         }
         if (s.equippedAfterLoad && age >= 1200 && now >= s.equippedAtMs + (g_staged ? kStagedHoldMs : 450)) fbReleaseSlot(s);
     }
+    static uint64_t busyAt = 0;
+    if (std::any_of(std::begin(g_fbPendingOutfits), std::end(g_fbPendingOutfits), [](const auto& s) { return s.active; }))
+        busyAt = now;
+    else if (g_marked && now >= busyAt + 3000)
+        markDressing(false);
 }
 
 BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfitKit* kits, int count, int flags) {
@@ -215,6 +229,7 @@ BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfit
         !nativeExists(kForceApplyOutfitFromCollection) || !nativeExists(kReleaseOutfitCollection))
         return FALSE;
 
+    markDressing(true);
     fbPumpPendingOutfits(&ped);
 
     if (baseOutfitHash != 0 && nativeExists(kRequestOutfitPreload)) {
@@ -239,7 +254,7 @@ BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfit
             if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packedExtra)) ++inserted;
         }
     }
-    stagedLog("filled", col, static_cast<uint64_t>(inserted));
+    stagedLog("filled (pieces)", col, static_cast<uint64_t>(inserted));
     const BOOL filtered = MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED(col, static_cast<uint64_t>(baseOutfitHash), ped, flags);
 
     BOOL applied = FALSE;
@@ -378,9 +393,17 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     cfg_.enabled = iniInt(iniPath, L"appearance", L"enabled", 1) != 0;
     cfg_.syncSurface = iniInt(iniPath, L"appearance", L"surface", 1) != 0;
     cfg_.probe = iniInt(iniPath, L"appearance", L"probe", 1) != 0;
-    const int staged = iniInt(iniPath, L"appearance", L"staged", -1);
-    g_staged = staged < 0 ? GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr : staged != 0;
-    g_kits = iniInt(iniPath, L"appearance", L"kits", 0) != 0;
+    g_ini = iniPath;
+    g_staged = iniInt(iniPath, L"appearance", L"staged", 1) != 0;
+    g_kits = iniInt(iniPath, L"appearance", L"kits", 1) != 0;
+    if (iniInt(iniPath, L"appearance", L"dressing", 0) != 0) {
+        WritePrivateProfileStringW(L"appearance", L"dressing", L"0", iniPath.c_str());
+        WritePrivateProfileStringW(L"appearance", L"kits_crashed", L"1", iniPath.c_str());
+    }
+    if (iniInt(iniPath, L"appearance", L"kits_crashed", 0) != 0) {
+        g_kits = false;
+        shareLog("LuzLink: outfit: the game went down while clothes were put on, so they stay off (kits_crashed=0 tries again)");
+    }
     const auto& b = bridge();
     char msg[176];
     std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d staged=%d kits=%d bridge=%s",
@@ -402,6 +425,7 @@ void AppearanceSync::setSyncSurface(bool on, const std::wstring& iniPath) {
 }
 
 void AppearanceSync::reset() {
+    markDressing(false);
     sender_.reset();
     track_.clear();
     applier_.reset();
@@ -719,7 +743,7 @@ void AppearanceSync::logProbeApply(Entity ped, const AppearanceState& target, co
                   "LuzLink: appearance apply rev #%u (%s -> %s): target outfit=0x%08X kits=%zu | readback outfit=0x%08X kits=%d",
                   target.revision, method.c_str(), ok ? "ok" : "fail", target.outfitHash, target.kits.size(),
                   afterOutfit, afterCount);
-    logLine(b);
+    shareLog(b);
 }
 
 AppearanceSync::Info AppearanceSync::info() const {

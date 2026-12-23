@@ -1,6 +1,7 @@
 // LuzLink plugin: S5.5 (melee & takedowns) + S5.6 (authoritative hit & damage sync, S5.7 NPC death confirmation,
 // S5.9 friendly fire). Script fiber only; never touches Story-PERSCHAR or Body::owns() entities.
 #pragma once
+#include <unordered_map>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -51,6 +52,12 @@ public:
 private:
     void pollLocalMelee(Link& link, const SharedWorld& shared, Entity me, Entity puppet, uint32_t now, bool recording,
                         Recording* rec);
+    struct HitByMe {
+        uint32_t at = 0, toldAt = 0, weapon = 0;
+        int32_t bone = 0;
+        uint8_t told = 0;
+    };
+    std::unordered_map<NetId, HitByMe> hitByMe_;
     void pollRemotePedHits(const SharedWorld& shared, Entity me, uint32_t now);
     void applyPartnerDamage(const PartnerDamageOrder& ord, Entity me, Entity puppet, uint32_t now,
                             const std::function<bool(uint32_t)>& onLethalPartnerHit);

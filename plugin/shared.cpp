@@ -1283,6 +1283,10 @@ bool SharedWorld::applyRemotePedDamage(NetId id, float effectiveDamage, uint32_t
         ENTITY::SET_ENTITY_HEALTH(ped, targetHp, instigator, FALSE, FALSE);
         deadNow = targetHp == 0 || PED::IS_PED_DEAD_OR_DYING(ped, TRUE) != FALSE;
     }
+    if (!deadNow && intDmg >= 1000) {  // dead on the partner's screen: no armour or limit keeps this one up
+        ENTITY::SET_ENTITY_HEALTH(ped, 0, instigator, FALSE, FALSE);
+        deadNow = true;
+    }
     if (deadNow) {
         outKilled = true;
         it->second.wasAlive = false;
