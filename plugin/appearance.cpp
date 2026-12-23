@@ -140,6 +140,7 @@ FallbackPendingCol g_fbPendingOutfits[16];
 // and on Windows. [appearance] kits=0 turns the pieces off, and leaves only outfits as a whole, which the leads don't have.
 bool g_kits = true;
 uint64_t g_typeHash = 0;  // the task type's name, the same in every program; learned once, kept in the ini
+bool g_typeCame = false;  // from the partner, after clothes were turned down for want of it
 int g_stagedLogs = 0;
 constexpr uint64_t kHoldMs = 10000;  // how long the collection is kept: the task reads it
 
@@ -219,7 +220,7 @@ uint32_t dressTaskType() {
     if (!ecs::buildSupported()) return 0;
     const uint64_t prog = scriptProgram();
     if (!prog) return 0;
-    if (prog == forProgram && forHash == g_typeHash && g_typeHash) return found;
+    if (prog == forProgram && forHash == g_typeHash) return found;
     uint64_t tab = 0;
     uint32_t count = 0;
     if (!memRead(prog + 0x148, &tab, 8) || !memRead(prog + 0x144, &count, 4) || count > 64) return 0;
@@ -266,6 +267,13 @@ uint32_t dressTaskType() {
             }
         }
         if (found) break;
+    }
+    if (!found) {
+        char b[220];
+        int at = std::snprintf(b, sizeof(b), "LuzLink: outfit: this program's types (%u):", count);
+        for (size_t i = 0; i < ranges.size() && at > 0 && at < 190; ++i)
+            at += std::snprintf(b + at, sizeof(b) - static_cast<size_t>(at), " %u-%u", ranges[i].first, ranges[i].end);
+        shareLog(b);
     }
     outfitLog(found ? "the task type found in another program" : "the task type is not known in this program, no clothes",
               static_cast<int>(found), g_typeHash);
@@ -407,6 +415,18 @@ bool applyPedOutfitKitsBridge(Entity ped, uint32_t baseOutfitHash, const std::ve
     }
     if (methodOut) *methodOut = "none";
     return false;
+}
+
+uint64_t learnDressType() {
+    if (g_kits && !g_typeHash) (void)dressTaskType();
+    return g_typeHash;
+}
+
+void takeDressType(uint64_t hash) {
+    if (!hash || g_typeHash) return;
+    g_typeHash = hash;
+    g_typeCame = true;
+    outfitLog("the task type came from the partner", 0, hash);
 }
 
 void pollPendingOutfitsBridge() {
@@ -673,6 +693,10 @@ void AppearanceSync::tickPuppet(Entity puppetPed, uint32_t playoutMs, bool timed
     if (!cfg_.enabled || !puppetPed.valid() || !ENTITY::DOES_ENTITY_EXIST(puppetPed)) return;
     const AppearanceState* target = track_.sample(playoutMs, timed);
     if (!target) return;
+    if (g_typeCame) {
+        g_typeCame = false;
+        applier_.forceReapplyOutfit();
+    }
 
     // Post-stream readback verification (~650 ms after outfit apply): if async equip didn't stick, re-trigger apply.
     if (verifyAtMs_ != 0 && verifyPedA_ == puppetPed.a && verifyPedB_ == puppetPed.b &&

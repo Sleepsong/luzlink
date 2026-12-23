@@ -13,6 +13,11 @@
 namespace luzlink::game {
 
 // Shared SEH-safe ped outfit/kit helpers (used by both S2.6 player appearance and S3.1 shared peds).
+// The type of the game's dressing task (a name that is the same on both PCs). Only one script program tells it; a game
+// whose plugins run in another gets it from the partner. 0 = not known.
+uint64_t learnDressType();
+void takeDressType(uint64_t hash);
+
 int readPedOutfitKitsBridge(Entity ped, std::vector<OutfitKit>& outKits, uint32_t* outOutfitHash = nullptr,
                             uint32_t* outAppearanceHash = nullptr);
 bool applyPedOutfitKitsBridge(Entity ped, uint32_t baseOutfitHash, const std::vector<OutfitKit>& kits,

@@ -914,6 +914,10 @@ void Ghost::takeEvent(const std::vector<uint8_t>& msg, uint32_t now) {
             logLine(("PARTNER " + n.text.substr(5)).c_str());
             break;
         }
+        if (n.text.rfind("#type ", 0) == 0) {
+            game::takeDressType(std::strtoull(n.text.c_str() + 6, nullptr, 16));
+            break;
+        }
         if (decodeEvent(msg, n)) say((status_.peerName.empty() ? "partner" : status_.peerName) + ": " + n.text, true);
         break;
     }
@@ -3853,6 +3857,20 @@ void Ghost::tick() {
                     NoticeEvent n;
                     n.text = "#log " + line;
                     if (guest_ && link_.state() == Link::State::Connected) link_.post(encodeEvent(n));
+                }
+            }
+            {
+                static uint32_t typeAt = 0;
+                if ((!typeAt || timeDiff(now, typeAt) >= 15000) && link_.state() == Link::State::Connected &&
+                    appearance_.config().enabled) {
+                    typeAt = now ? now : 1u;
+                    if (const uint64_t type = game::learnDressType()) {
+                        char b[40];
+                        std::snprintf(b, sizeof(b), "#type %llX", static_cast<unsigned long long>(type));
+                        NoticeEvent n;
+                        n.text = b;
+                        link_.post(encodeEvent(n));
+                    }
                 }
             }
             shared_.setMissionActive(mission_.active());
