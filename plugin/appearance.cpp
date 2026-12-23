@@ -142,9 +142,10 @@ FallbackPendingCol g_fbPendingOutfits[16];
 // The first way crashed the game (its allocator) on Proton and on Windows alike, a quarter of a second after a partner's
 // clothes were put on. [appearance] staged=: 1 always (default), 0 never.
 bool g_staged = true;
-// [appearance] kits=: 1 (default) the exact clothes, piece by piece. 0 only an outfit as a whole, which the two leads do
-// not have: theirs reads 0.
-bool g_kits = true;
+// [appearance] kits=1: the exact clothes, piece by piece. Off: the _ASYNC calls below get 0 as their task type, which is no
+// valid one, and the game's allocator crashes within two seconds (seen on Proton and Windows). 0 only an outfit as a
+// whole, which the two leads do not have: theirs reads 0.
+bool g_kits = false;
 // Written to the ini while clothes are being put on and taken out after. Still there at the start: the game went down in
 // between, and the clothes stay off until the user sets kits_crashed=0.
 std::wstring g_ini;
@@ -216,6 +217,7 @@ void fbPumpPendingOutfits(const Ped* releaseForPed) {
         if (s.equippedAfterLoad && age >= 1200 && now >= s.equippedAtMs + (g_staged ? kStagedHoldMs : 450)) fbReleaseSlot(s);
     }
     static uint64_t busyAt = 0;
+    if (releaseForPed) busyAt = now;  // about to dress somebody
     if (std::any_of(std::begin(g_fbPendingOutfits), std::end(g_fbPendingOutfits), [](const auto& s) { return s.active; }))
         busyAt = now;
     else if (g_marked && now >= busyAt + 3000)
@@ -395,7 +397,7 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     cfg_.probe = iniInt(iniPath, L"appearance", L"probe", 1) != 0;
     g_ini = iniPath;
     g_staged = iniInt(iniPath, L"appearance", L"staged", 1) != 0;
-    g_kits = iniInt(iniPath, L"appearance", L"kits", 1) != 0;
+    g_kits = iniInt(iniPath, L"appearance", L"kits", 0) != 0;
     if (iniInt(iniPath, L"appearance", L"dressing", 0) != 0) {
         WritePrivateProfileStringW(L"appearance", L"dressing", L"0", iniPath.c_str());
         WritePrivateProfileStringW(L"appearance", L"kits_crashed", L"1", iniPath.c_str());
