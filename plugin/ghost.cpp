@@ -3849,7 +3849,7 @@ void Ghost::tick() {
                 std::string line;
                 for (int k = 0; k < 3 && game::takeSharedLog(line); ++k) {
                     NoticeEvent n;
-                    n.text = "#log " + line.substr(0, 590);
+                    n.text = "#log " + line;
                     if (guest_ && link_.state() == Link::State::Connected) link_.post(encodeEvent(n));
                 }
             }

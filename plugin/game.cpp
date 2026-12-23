@@ -155,7 +155,14 @@ void shareLog(const char* line) {
 
 bool takeSharedLog(std::string& out) {
     if (g_sharedLog.empty()) return false;
-    out = std::move(g_sharedLog.front());
+    std::string& line = g_sharedLog.front();
+    constexpr size_t kPiece = 240;  // a text on the wire holds 255
+    if (line.size() > kPiece) {
+        out = line.substr(0, kPiece);
+        line = "... " + line.substr(kPiece);
+        return true;
+    }
+    out = std::move(line);
     g_sharedLog.pop_front();
     return true;
 }
