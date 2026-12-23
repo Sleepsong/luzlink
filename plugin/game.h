@@ -134,6 +134,9 @@ float headHeight(Entity ped);
 // joaat of a bone's name: the bone numbers of the older games are not known here.
 inline constexpr int kBoneHead = static_cast<int>(boneHash("skel_head"));
 inline constexpr int kBoneRightHand = static_cast<int>(0xB35ABA83u), kBoneRightGrip = static_cast<int>(0x81D2D8BEu);
+// How THING lies in PED's hand (slot 2: the left), measured from the hand's bone in the bone's own directions.
+bool gripOf(Entity ped, int slot, Entity thing, Vec3& pos, Vec3& rot);
+int handBone(Entity ped, int slot);
 bool bonePos(Entity ped, int bone, Vec3& out);  // false when there is no such bone: the game then answers with the body's middle
 bool applyVehicleModsBridge(Vehicle v, uint32_t presetHash, const std::vector<uint32_t>& items, uint8_t dirt);
 
@@ -261,6 +264,9 @@ public:
     std::string takeLaterNote() { std::string n; n.swap(laterNote_); return n; }  // where it is now (its car's position while it sits in one)
     Entity ped() const { return ped_; }
     Entity heldProp() const { return poses_.prop(); }
+    // When the figure was last pulled off its seat by this game, 0 never, and out of which car.
+    uint32_t pulledAt() const { return pulledAt_; }
+    Entity pulledFrom() const { return pulledFrom_; }
     float error() const { return error_; }    // metres across the ground between where it is and where it was sent
     float errorZ() const { return errorZ_; }  // metres above (+) or below (-) where it was sent
     bool snapped() const { return snapped_; }  // true when the last apply() had to hard-place the puppet (S1.9)
@@ -359,6 +365,9 @@ private:
     // S3.10 far-range parking & collision-wait freeze.
     PauseFreeze pausePed_, pauseCar_;
     bool crouch_ = false, cover_ = false, rag_ = false;
+    uint32_t pulledAt_ = 0;
+    Entity pulledFrom_{};
+    int pullLogs_ = 0;
     float figureTall_ = 0.f;
     uint32_t crouchAt_ = 0;
     bool crouchTold_ = false;

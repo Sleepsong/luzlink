@@ -618,6 +618,33 @@ bool bonePos(Entity ped, int bone, Vec3& out) {
     return std::isfinite(d) && d > 0.03f && d < 2.5f;
 }
 
+int handBone(Entity ped, int slot) {
+    return PED::GET_PED_BONE_INDEX(ped, static_cast<int>(slot == 2 ? 0xA49BBD43u : 0xB35ABA83u));  // SKEL_L_Hand, SKEL_R_Hand
+}
+
+bool gripOf(Entity ped, int slot, Entity thing, Vec3& pos, Vec3& rot) {
+    const int bone = handBone(ped, slot);
+    if (bone < 0) return false;
+    // Radians, turned Z X Y: measured on an apple in the player's hand, the same to half a millimetre in ten looks.
+    struct M {
+        float a[3][3];
+    };
+    const auto turn = [](Vec3 r) {
+        const float cx = std::cos(r.x), sx = std::sin(r.x), cy = std::cos(r.y), sy = std::sin(r.y), cz = std::cos(r.z), sz = std::sin(r.z);
+        return M{{{cz * cy - sz * sx * sy, -sz * cx, cz * sy + sz * sx * cy},
+                  {sz * cy + cz * sx * sy, cz * cx, sz * sy - cz * sx * cy},
+                  {-cx * sy, sx, cx * cy}}};
+    };
+    const M h = turn(fromGame(ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE(ped, bone, FALSE, 2)));
+    const M t = turn(fromGame(ENTITY::GET_ENTITY_ROTATION(thing, 2)));
+    const Vec3 d = fromGame(ENTITY::GET_ENTITY_COORDS(thing, FALSE)) - fromGame(ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, bone));
+    pos = {h.a[0][0] * d.x + h.a[1][0] * d.y + h.a[2][0] * d.z, h.a[0][1] * d.x + h.a[1][1] * d.y + h.a[2][1] * d.z,
+           h.a[0][2] * d.x + h.a[1][2] * d.y + h.a[2][2] * d.z};
+    const auto rel = [&](int i, int j) { return h.a[0][i] * t.a[0][j] + h.a[1][i] * t.a[1][j] + h.a[2][i] * t.a[2][j]; };
+    rot = {std::asin(std::clamp(rel(2, 1), -1.f, 1.f)), std::atan2(-rel(2, 0), rel(2, 2)), std::atan2(-rel(0, 1), rel(1, 1))};
+    return std::isfinite(length(pos)) && length(pos) < 0.6f && std::isfinite(length(rot));
+}
+
 float headHeight(Entity ped) {
     const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE));
     for (const int bone : {kBoneHead, 31086}) {
@@ -1184,6 +1211,16 @@ void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mod
                 PED::GET_VEHICLE_PED_IS_USING(ped_, FALSE) == veh_;
             const bool seatOk = !sharedCar_ || VEHICLE::GET_PED_IN_VEHICLE_SEAT(veh_, seat) == ped_;
             if (!stillInVeh || !seatOk) {
+                const uint32_t pt = nowMs();
+                if (seat == kSeatDriver) pulledAt_ = pt ? pt : 1u, pulledFrom_ = veh_;
+                if (pullLogs_ < 16) {
+                    ++pullLogs_;
+                    char b[200];
+                    std::snprintf(b, sizeof(b), "LuzLink: puppet: pulled off seat %d (in the car %d, on the seat %d); you: %.1f m away, dragging %d, getting in %d",
+                                  seat, stillInVeh ? 1 : 0, seatOk ? 1 : 0, length(fromGame(ENTITY::GET_ENTITY_COORDS(local, FALSE)) - at),
+                                  PED::IS_PED_JACKING(local) ? 1 : 0, PED::IS_PED_GETTING_INTO_A_VEHICLE(local) ? 1 : 0);
+                    shareLog(b);
+                }
                 seated_ = false;
                 seatedSeat_ = -2;
             }

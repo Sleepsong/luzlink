@@ -18,6 +18,13 @@ const char* poseName(Pose p, bool german) {
 bool validAnimation(const Animation& a) {
     if (!a.serial || a.pose >= Pose::Count) return false;
     if (a.propSlot > 3) return false;
+    if (a.hasGrip) {
+        if (!a.propModel) return false;
+        for (float v : {a.grip.x, a.grip.y, a.grip.z})
+            if (!(std::fabs(v) <= 1.f)) return false;
+        for (float v : {a.gripRot.x, a.gripRot.y, a.gripRot.z})
+            if (!(std::fabs(v) <= 3.2f)) return false;
+    }
     if (a.pose == Pose::Off && (a.propModel || a.propItem || a.propSlot)) return false;
     const bool target = a.pose == Pose::Door || a.pose == Pose::Item;
     if ((!target && a.model) || (a.targetId && !a.model)) return false;
@@ -58,14 +65,17 @@ std::vector<uint8_t> animationPacket(const Animation& a, bool reliable) {
         w.u64(a.propModel);
         w.u32(a.propItem);
         w.u8(a.propSlot);
+        if (a.hasGrip)
+            for (float v : {a.grip.x, a.grip.y, a.grip.z, a.gripRot.x, a.gripRot.y, a.gripRot.z})
+                w.i16(static_cast<int16_t>(std::lround(v * 10000)));
     }
     return w.bytes();
 }
 
 bool readAnimation(const std::vector<uint8_t>& bytes, Animation& out, bool reliable) {
     const size_t baseLen = reliable ? 42u : 40u;
-    const size_t extLen = baseLen + 13u;
-    if (bytes.size() != baseLen && bytes.size() != extLen) return false;
+    const size_t extLen = baseLen + 13u, gripLen = extLen + 12u;
+    if (bytes.size() != baseLen && bytes.size() != extLen && bytes.size() != gripLen) return false;
     Reader r(bytes.data(), bytes.size());
     if (reliable && (r.u8() != static_cast<uint8_t>(Msg::Event) || r.u8() != static_cast<uint8_t>(Ev::Animation))) return false;
     if (r.u8() != static_cast<uint8_t>(Msg::Animation)) return false;
@@ -79,11 +89,15 @@ bool readAnimation(const std::vector<uint8_t>& bytes, Animation& out, bool relia
     else a.targetId = r.u16();
     a.model = r.u64();
     a.point = {r.i32() / 100.f, r.i32() / 100.f, r.i32() / 100.f};
-    if (bytes.size() == extLen) {
+    if (bytes.size() >= extLen) {
         a.propModel = r.u64();
         a.propItem = r.u32();
         a.propSlot = r.u8();
         if (!a.propModel && !a.propItem && !a.propSlot) return false;
+        if (bytes.size() == gripLen) {
+            a.hasGrip = true;
+            for (float* v : {&a.grip.x, &a.grip.y, &a.grip.z, &a.gripRot.x, &a.gripRot.y, &a.gripRot.z}) *v = r.i16() / 10000.f;
+        }
     }
     if (!r.ok() || r.left() || !validAnimation(a)) return false;
     out = a;

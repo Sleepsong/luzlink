@@ -46,7 +46,10 @@ private:
     int phoneTries_ = 0;
     bool faceTarget(Entity p, const Animation& a, const GestureReader& local) const;
     void clearProp(Entity p);
-    void syncProp(Entity p, uint64_t propModel, uint8_t propSlot, uint32_t now);
+    void syncProp(Entity p, const Animation& a, uint32_t now);
+    void attachProp(Entity p, const Animation& a);
+    Vec3 grip_{}, gripRot_{};
+    bool gripped_ = false;
 public:
     void stop(Entity ped);
     bool apply(Entity ped, const Animation& a, const GestureReader& local, uint32_t now, Vec3 at);

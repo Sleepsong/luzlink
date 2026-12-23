@@ -275,11 +275,15 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
         }
         boardAim_ = enteringNow ? aim : -99;
         boardNamed_ = named;
-        if (jacking || wheel) {
-            seatCar_ = wheel ? toward : PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
+        // The game drags the partner's figure out without a word about it: the figure tells.
+        const bool pulled = pulledAt_ && timeDiff(now, pulledAt_) < 400 && exists(pulledFrom_) && PLAYER::GET_PLAYER_WANTED_LEVEL(me) > 0 &&
+                            length(fromGame(ENTITY::GET_ENTITY_COORDS(pulledFrom_, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE))) < 3.5f;
+        if (jacking || wheel || pulled) {
+            seatCar_ = pulled ? pulledFrom_ : wheel ? toward : PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
             seatFrom_ = now ? now : 1u;
             seatTries_ = 0;
-            seatWhy_ = jacking ? "already dragging" : "reaching for the wheel";
+            seatWhy_ = pulled ? "the figure was pulled out" : jacking ? "already dragging" : "reaching for the wheel";
+            pulledAt_ = 0;
         }
     }
     if (seatCar_.valid()) {

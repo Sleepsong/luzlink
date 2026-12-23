@@ -48,6 +48,7 @@ public:
     }
     void onEvent(const VehicleActionEvent& ev, const SharedWorld& shared, const PedState* peer, Entity puppet,
                  uint32_t now);
+    void figurePulled(uint32_t at, Entity from) { pulledAt_ = at, pulledFrom_ = from; }
     void tick(Link& link, SharedWorld& shared, uint32_t now, const PedState* peer, Entity puppet, bool suspended,
               const NotifyFn& notify = {});
 
@@ -71,6 +72,8 @@ private:
     Entity seatCar_{};  // the partner drives it: this player goes into a passenger seat, now
     uint32_t seatFrom_ = 0;
     int seatTries_ = 0;
+    uint32_t pulledAt_ = 0;
+    Entity pulledFrom_{};
     int boardAim_ = -99, boardLogs_ = 0;
     bool boardNamed_ = false;
     const char* seatWhy_ = "";

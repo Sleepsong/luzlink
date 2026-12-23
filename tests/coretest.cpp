@@ -1096,8 +1096,14 @@ static void testAnimations() {
     CHECK(!validAnimation(other));
     Animation back;
     Animation heldProp{135, 8, Pose::Item, 0, 0, 0, {0.f, 0.f, 0.f}, 0, 0, 0x0102030405060708ull, 0x11223344u, 1};
+    Animation gripped = heldProp;
+    gripped.hasGrip = true;
+    gripped.grip = {0.084f, 0.053f, -0.052f};
+    gripped.gripRot = {-0.963f, 3.1416f, -1.146f};
+    CHECK(readAnimation(animationPacket(gripped, false), back, false) && back.hasGrip && length(back.grip - gripped.grip) < 0.001f &&
+          length(back.gripRot - gripped.gripRot) < 0.001f && samePose(back, heldProp));
     Animation smokeScenario{140, 9, Pose::Scenario, 0x99887766u, 0, 0, {1.f, 2.f, 3.f}, 0, 0, 0xAABBCCDDEEFF0011ull, 0, 2};
-    for (const auto& state : {object, start, refresh, stop, heldProp, smokeScenario,
+    for (const auto& state : {object, start, refresh, stop, heldProp, gripped, smokeScenario,
                               Animation{110, 4, Pose::Scenario, 12},
                               Animation{120, 5, Pose::Door}, Animation{130, 6, Pose::Phone, 3}, a}) {
         for (bool reliable : {false, true}) {

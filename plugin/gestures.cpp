@@ -233,6 +233,7 @@ Animation GestureReader::read(const PedState& ped) {
             if (handModel != 0) {
                 a.propModel = handModel;
                 a.propSlot = handSlot;
+                a.hasGrip = gripOf(p, handSlot, handObj, a.grip, a.gripRot);
             }
             if (itemId != 0) a.propItem = itemId;
         }
@@ -301,13 +302,30 @@ void GesturePlayer::clearProp(Entity p) {
     }
 }
 
-void GesturePlayer::syncProp(Entity p, uint64_t propModel, uint8_t propSlot, uint32_t now) {
+// Where the thing lies in the partner's hand, as the partner's game has it; without that, in the middle of the palm.
+void GesturePlayer::attachProp(Entity p, const Animation& a) {
+    const int hand = a.hasGrip ? handBone(p, a.propSlot) : -1;
+    if (hand >= 0) {
+        ENTITY::ATTACH_ENTITY_TO_ENTITY(propEnt_, p, hand, toGame(a.grip), toGame(a.gripRot), FALSE, FALSE, FALSE, TRUE, 2);
+        grip_ = a.grip, gripRot_ = a.gripRot, gripped_ = true;
+        return;
+    }
+    gripped_ = false;
+    ENTITY::ATTACH_ENTITY_TO_ENTITY(propEnt_, p, resolveHandBoneIndex(p, a.propSlot), Vector3{}, Vector3{}, FALSE, FALSE, FALSE, TRUE, 2);
+}
+
+void GesturePlayer::syncProp(Entity p, const Animation& a, uint32_t now) {
+    const uint64_t propModel = a.propModel;
+    const uint8_t propSlot = a.propSlot;
     if (propModel == 0 || !p.valid() || !ENTITY::DOES_ENTITY_EXIST(p) || p == activeLocalPed()) {
         clearProp(p);
         return;
     }
     if (propEnt_.valid() && ENTITY::DOES_ENTITY_EXIST(propEnt_)) {
-        if (propEntModel_ == propModel && propSlot_ == propSlot) return;
+        if (propEntModel_ == propModel && propSlot_ == propSlot) {
+            if (a.hasGrip && (!gripped_ || length(a.grip - grip_) > 0.006f || length(a.gripRot - gripRot_) > 0.08f)) attachProp(p, a);
+            return;
+        }
         clearProp(p);
     } else if (propEnt_.valid()) {
         propEnt_ = {};
@@ -347,8 +365,8 @@ void GesturePlayer::syncProp(Entity p, uint64_t propModel, uint8_t propSlot, uin
     }
     if (nativeExists(kSetEntityCollision)) ENTITY::SET_ENTITY_COLLISION(spawned, FALSE, FALSE, FALSE);
     ENTITY::SET_ENTITY_INVINCIBLE(spawned, TRUE);
-    ENTITY::ATTACH_ENTITY_TO_ENTITY(spawned, p, boneIdx, Vector3{}, Vector3{}, FALSE, FALSE, FALSE, TRUE, 2);
     propEnt_ = spawned;
+    attachProp(p, a);
     propEntModel_ = propModel;
     propSlot_ = propSlot;
 }
@@ -423,7 +441,7 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
             faceTarget(p, a, local);
             renewed_ = now;
         }
-        syncProp(p, a.propModel, a.propSlot, now);
+        syncProp(p, a, now);
         // No call of the game plays the bite on somebody else: the hand goes to the mouth.
         if (a.pose == Pose::Item && restKnown_ && a.key != restKey_ && timeDiff(now, stateAt_) < 3000 && propEnt_.valid()) {
             if (mouthModel_ != a.propModel) mouthModel_ = a.propModel, toMouth_ = goesToMouth(a.propModel);
@@ -528,7 +546,7 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
     }
     default: return false;
     }
-    syncProp(p, a.propModel, a.propSlot, now);
+    syncProp(p, a, now);
     renewed_ = now;
     startedAt_ = now;
     verified_ = false;

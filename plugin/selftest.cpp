@@ -210,6 +210,7 @@ struct SelfTest::Impl {
     float heading = 0.f;
     float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
+    float tookGrip = 9.f;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
     std::string trace;
     uint32_t stepAt = 0;
@@ -354,15 +355,26 @@ struct SelfTest::Impl {
                                  other->pose.key = bite ? kAppleBite : kAppleHold;
                                  other->pose.propModel = kApple;
                                  other->pose.propSlot = 1;
+                                 other->pose.hasGrip = true;  // measured in the player's hand, 2026-12-23
+                                 other->pose.grip = {0.084f, 0.053f, -0.052f};
+                                 other->pose.gripRot = {-0.963f, 0.846f, -1.146f};
                              }
-                             if (t > 4000 && step == 0 && there(g.testProp())) step = 1, write("  figure's grip: %s", grip(f, g.testProp()).c_str());
+                             if (t > 4000 && step == 0 && there(g.testProp())) {
+                                 step = 1;
+                                 Vec3 lies, turned;
+                                 if (game::gripOf(f, 1, g.testProp(), lies, turned)) {
+                                     tookGrip = length(lies - Vec3{0.084f, 0.053f, -0.052f});
+                                     write("  the apple lies at %.3f %.3f %.3f (%.3f m off), turned %.2f %.2f %.2f", lies.x, lies.y, lies.z, tookGrip,
+                                           turned.x, turned.y, turned.z);
+                                 }
+                             }
                              const float d = handToHead(f);
                              if (d < 0.f) return note = "the bones cannot be read", Verdict::Skip;
                              if (t > 3000 && t < 5500) restHand = std::min(restHand, d);
                              if (bite) biteHand = std::min(biteHand, d);
                              if (t < 12500) return Verdict::Running;
-                             note = say("hand to head: %.2f m holding, %.2f m biting", restHand, biteHand);
-                             return biteHand < 0.34f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
+                             note = say("hand to head: %.2f m holding, %.2f m biting; apple %.3f m off its place", restHand, biteHand, tookGrip);
+                             return tookGrip < 0.015f && biteHand < 0.34f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
                          }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {

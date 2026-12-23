@@ -3888,6 +3888,7 @@ void Ghost::tick() {
                              wanted_.shouldTargetPuppet(), allowTakeover, &perf_);
                 phases.shared = static_cast<uint32_t>(game::nowUs() - ts0);
             }
+            if (puppet_.pulledAt() && timeDiff(now, puppet_.pulledAt()) < 400) vehCtrl_.figurePulled(puppet_.pulledAt(), puppet_.pulledFrom());
             vehCtrl_.tick(link_, shared_, now, peds_.newest(), puppet_.ped(), suspended,
                           [this](const std::string& t, bool pop, int tone) { say(t, pop, tone); });
             vehDetail_.tick(link_, shared_, now, suspended);
