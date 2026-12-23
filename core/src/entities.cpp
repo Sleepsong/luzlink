@@ -453,7 +453,7 @@ bool EntitySync::receive(Link& link, const Link::Delivery& d, uint32_t now, cons
     case Life::Ask:
         if (!s.mine || !s.visible) return false;
         if (s.pinned || !s.transferable || (s.desc.kind == Thing::Vehicle && (s.frame.seats & 1)) ||
-            (s.desc.kind == Thing::Ped && (s.frame.pedFlags & (kPedFlagDead | kPedFlagInVehicle)))) {
+            (s.desc.kind == Thing::Ped && (s.frame.pedFlags & kPedFlagInVehicle))) {
             ++handoffsDenied_;
             return post(link, s, Life::Deny, s.epoch);
         }

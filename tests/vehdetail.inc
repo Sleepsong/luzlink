@@ -469,5 +469,22 @@ static void testVehicleDetails() {
         CHECK(!owner.observeOwned(st, 2000, false, acts, &out));
         CHECK(owner.observeOwned(st, 5200, false, acts, &out));
         CHECK(vehicleDetailKey(1) != vehicleDetailKey(2));
+
+        // The boot of the partner's car: opened here it opens there; a copy that never opened shuts nothing.
+        acts.clear();
+        guest.observeRemoteDoors(77, 0, 20000, acts);
+        CHECK(acts.empty());
+        guest.observeRemoteDoors(77, 0x20, 20200, acts);
+        CHECK(acts.size() == 1 && acts[0].index == 5 && guest.ownerDoors(77) == 0x20);
+        std::vector<VehicleDetailAction> confirm;
+        CHECK(owner.onRemoteAction(acts[0], true, 20250, cmd, confirm));
+        CHECK(cmd.openDoorMask == 0x20 && confirm.empty());
+        st.doorOpenMask = 0x10;
+        st.timeMs = 30000;
+        CHECK(guest.onRemoteDetail(st, false, 30000, cmd));
+        acts.clear();
+        guest.observeRemoteDoors(77, 0, 33000, acts);
+        guest.observeRemoteDoors(77, 0, 33200, acts);
+        CHECK(acts.empty() && guest.ownerDoors(77) == 0x10);
     }
 }

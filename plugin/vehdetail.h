@@ -53,6 +53,9 @@ private:
     size_t rrCursor_ = 0;
     std::unordered_map<NetId, Entity> seenRefs_;  // the copy each damage state was put on
     std::vector<NetId> closeIds_;
+    std::unordered_map<NetId, uint8_t> doorLog_;
+    int doorLogs_ = 0;
+    uint32_t nextDoorPush_ = 0;
     uint32_t attackUntil_ = 0;
     bool attacking_ = false;
 };

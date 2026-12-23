@@ -240,16 +240,16 @@ void DamageController::pollRemotePedHits(const SharedWorld& shared, Entity me, u
     if (!sync_.config().damageEnabled) return;
     const Vec3 myPos = coordsOf(me);
     const bool inMelee = nativeExists(kIsPedInMeleeCombat) && PED::IS_PED_IN_MELEE_COMBAT(me) != FALSE;
-    int checked = 0;
     shared.forEachRemotePed([&](NetId netId, Entity ped, Vec3 pedPos) {
-        if (checked >= 24) return;
-        if (length(pedPos - myPos) > 120.f) return;
-        ++checked;
+        // All of them: with a limit, whoever came late in the list could be shot dead here and never be hit there.
+        if (length(pedPos - myPos) > 200.f) return;
         if (ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(ped, me, FALSE, FALSE) == FALSE) return;
 
         alignas(16) uint32_t weaponBuf[4] = {};
         float dmg = ENTITY::_GET_LAST_DAMAGE_DEALT_BY_ENTITY(ped, me, reinterpret_cast<uint64_t>(weaponBuf));
         if (!std::isfinite(dmg) || dmg <= 0.f || dmg > 10000.f) dmg = 20.f;
+        // Dead here means dead: less, and the owner's lives on and this one is made anew.
+        if (PED::IS_PED_DEAD_OR_DYING(ped, TRUE) != FALSE) dmg = std::max(dmg, 1000.f);
         const uint32_t weapon = weaponBuf[0];
 
         alignas(16) int32_t boneBuf[4] = {};
@@ -263,7 +263,7 @@ void DamageController::pollRemotePedHits(const SharedWorld& shared, Entity me, u
         const bool takedown = nativeExists(kIsPedBeingStealthKilled) && PED::IS_PED_BEING_STEALTH_KILLED(ped) != FALSE;
         const Vec3 impulse = directionImpulse(myPos, pedPos, melee ? 5.f : 3.5f, melee ? 1.2f : 0.6f);
         sync_.queueLocalHit(DamageTarget::SharedPed, netId, weapon, bone, dmg, pedPos, impulse, melee, takedown, now);
-        if (sync_.config().probe) {
+        if (sync_.config().probe || (hitLogs_ < 30 && ++hitLogs_)) {
             char line[192];
             std::snprintf(line, sizeof(line),
                           "LuzLink: combat (S5.6): local hit on remote ped #%u dmg=%.1f wep=0x%08X bone=%d",
@@ -364,6 +364,13 @@ void DamageController::tick(Link& link, SharedWorld& shared, uint32_t now, Entit
         bool isCop = false;
         if (shared.applyRemotePedDamage(ord.netId, ord.effectiveDamage, ord.weapon, ord.bone, ord.impulse, puppet,
                                         killed, pos, isCop)) {
+            if (partnerHitLogs_ < 30) {
+                ++partnerHitLogs_;
+                char line[128];
+                std::snprintf(line, sizeof(line), "LuzLink: combat: the partner hit ped #%u for %.0f%s", unsigned(ord.netId),
+                              ord.effectiveDamage, killed ? ", dead" : "");
+                logLine(line);
+            }
             if (killed) {
                 sync_.emitPedKilled(ord.netId, ord.weapon, ord.bone, pos, ord.impulse);
                 emittedKill = true;

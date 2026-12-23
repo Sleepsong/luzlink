@@ -121,7 +121,7 @@ int8_t VehicleController::peerSeatIn(NetId vehId, Entity vehEntity, const PedSta
     }
     if (exists(puppet) && exists(vehEntity) && PED::IS_PED_IN_ANY_VEHICLE(puppet, FALSE, FALSE, FALSE) &&
         PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE) == vehEntity) {
-        const int seat = PED::GET_SEAT_PED_IS_USING(puppet);
+        const int seat = seatOf(puppet, vehEntity);
         if (seat >= kSeatDriver && seat <= kSeatMaxPassenger) return static_cast<int8_t>(seat);
     }
     return kSeatNone;
@@ -142,7 +142,7 @@ VehicleSnapshot VehicleController::buildSnapshot(NetId netId, const SharedWorld&
     const Entity me = activeLocalPed();
     if (exists(me) && exists(meta.ref) && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) &&
         PED::GET_VEHICLE_PED_IS_USING(me, FALSE) == meta.ref) {
-        const int s = PED::GET_SEAT_PED_IS_USING(me);
+        const int s = seatOf(me, meta.ref);
         if (s >= kSeatDriver && s <= kSeatMaxPassenger) {
             snap.localSeat = static_cast<int8_t>(s);
             snap.occupiedMask |= seatBit(snap.localSeat);
@@ -181,7 +181,7 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
 
     int8_t localSeat = kSeatNone;
     if (validMe && myCar.valid()) {
-        const int s = PED::GET_SEAT_PED_IS_USING(me);
+        const int s = seatOf(me, myCar);
         if (s >= kSeatDriver && s <= kSeatMaxPassenger) localSeat = static_cast<int8_t>(s);
     }
 
@@ -247,6 +247,21 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     // 2. S4.2 Auto-Passenger Redirect when pressing Enter on a shared vehicle whose driver seat (-1) is occupied.
     const bool enteringNow = cfg_.passengerRedirect && !suspended && validMe && !myCar.valid() &&
         PED::IS_PED_GETTING_INTO_A_VEHICLE(me) != FALSE;
+    // Never throw the partner out of the car, whatever got the game to try (a second press while police shoot, say).
+    if (cfg_.passengerRedirect && validMe && !myCar.valid() && exists(puppet) && PED::IS_PED_JACKING(me) != FALSE &&
+        PED::GET_JACK_TARGET(me) == puppet) {
+        const Entity in = PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
+        TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
+        if (exists(in)) {
+            const int seats = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(in), 0, static_cast<int>(kSeatMaxPassenger));
+            for (int seat = 0; seat < seats; ++seat) {
+                if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(in, seat).valid()) continue;
+                TASK::TASK_ENTER_VEHICLE(me, in, 5000, seat, 2.0f, 1);
+                logLine("LuzLink: you were about to throw the partner out: passenger seat instead");
+                break;
+            }
+        }
+    }
     if (enteringNow) {
         const Entity entering = PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE);
         const NetId vid = exists(entering) ? shared.idOf(entering) : 0;
@@ -265,7 +280,7 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
             const bool driverBusy = (driverPed.valid() && driverPed != me) || isDriverOccupied(occMask);
 
             if (tryingSeat == kSeatDriver && driverBusy &&
-                (redirectVeh_ != vid || now - lastRedirectAt_ >= cfg_.reservationTtlMs)) {
+                (redirectVeh_ != vid || now - lastRedirectAt_ >= 500)) {
                 const int8_t maxPass = meta.maxPassengers;
                 int8_t chosen = kSeatNone;
                 if (sync_.requestPassengerSeat(vid, occMask, maxPass, 0, now, &chosen) && chosen >= 0) {

@@ -497,6 +497,38 @@ void VehicleDetailSync::observeRemote(const VehicleDetailState& rawCopy, uint32_
     }
 }
 
+uint8_t VehicleDetailSync::ownerDoors(NetId netId) const {
+    const auto it = tracks_.find(netId);
+    return it != tracks_.end() && it->second.hasApplied ? it->second.applied.doorOpenMask : uint8_t{0};
+}
+
+void VehicleDetailSync::observeRemoteDoors(NetId netId, uint8_t openMask, uint32_t now,
+                                           std::vector<VehicleDetailAction>& outReports) {
+    if (!cfg_.lightsAndHorn) return;
+    Track& tr = getOrCreate(netId, now);
+    const uint8_t before = tr.doorsHere;
+    const bool known = tr.hasDoorsHere;
+    tr.doorsHere = openMask;
+    tr.hasDoorsHere = true;
+    if (!known || inEchoWindow(tr, now)) return;
+    const uint8_t changed = static_cast<uint8_t>((before ^ openMask) & (openMask ^ tr.applied.doorOpenMask));
+    for (uint8_t i = 0; i < 8; ++i) {
+        const uint8_t bit = static_cast<uint8_t>(1u << i);
+        if (!(changed & bit)) continue;
+        const bool open = (openMask & bit) != 0;
+        VehicleDetailAction a;
+        a.op = VehicleDetailOp::DoorToggle;
+        a.flags = open ? kVehDetailActActive : uint8_t{0};
+        a.netId = netId;
+        a.seq = nextSeq_++;
+        a.index = i;
+        outReports.push_back(a);
+        stats_.actionsSent++;
+        if (open) tr.applied.doorOpenMask |= bit;
+        else tr.applied.doorOpenMask &= static_cast<uint8_t>(~bit);
+    }
+}
+
 bool VehicleDetailSync::reapply(NetId netId, uint32_t now, VehicleApplyCommand& outApply) {
     outApply = VehicleApplyCommand{};
     const auto it = tracks_.find(netId);
@@ -626,7 +658,8 @@ bool VehicleDetailSync::onRemoteAction(const VehicleDetailAction& ev, bool isLoc
         const bool isDamageOp = ev.op == VehicleDetailOp::TyreBurst || ev.op == VehicleDetailOp::WindowSmash ||
                                 ev.op == VehicleDetailOp::DoorBreak || ev.op == VehicleDetailOp::VehicleExplode ||
                                 ev.op == VehicleDetailOp::DamageDelta;
-        if (!isDamageOp || !cfg_.damage || !cfg_.remoteDamage) {
+        const bool isDoor = ev.op == VehicleDetailOp::DoorToggle && cfg_.lightsAndHorn;
+        if (!isDoor && (!isDamageOp || !cfg_.damage || !cfg_.remoteDamage)) {
             stats_.remoteReportsDenied++;
             return false;
         }

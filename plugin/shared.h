@@ -1,5 +1,6 @@
 // S3.1 adapter, script fiber only. No game handles on the wire.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -148,6 +149,8 @@ private:
         uint32_t nextValidate = 0;
         int8_t maxPassengers = -1;
         bool isAnimal = false;
+        uint32_t looksAt = 0;            // when to look whether paint and parts stayed on
+        uint8_t looksTries = 0;
         bool deadSeen = false;           // owned ambient ped: looked dead at the last read too
         uint32_t nextCopyCheck = 0;      // copy of a ped: dead or invisible although the partner's is not?
         uint32_t deadCopySince = 0;
@@ -237,6 +240,10 @@ private:
         unsigned lateRiders = 0;
     };
     TrafficSeen trafficSeen_{};
+    void logLooks(const char* whose, NetId id, Entity e, const Description& want, uint32_t base, uint32_t preset,
+                  int items, unsigned missing, unsigned tries);
+    int looksLeft_ = 12, lawLooksLeft_ = 24, bodyLogs_ = 0;
+    std::array<unsigned, 4> copsSeen_{};
     std::unordered_map<NetId, uint8_t> remade_;
     std::vector<std::pair<Entity, bool>> leftBehind_;
     bool vehicleLooks_ = true;       // [entities] vehicle_looks

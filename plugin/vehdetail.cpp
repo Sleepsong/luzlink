@@ -57,6 +57,7 @@ constexpr uint64_t kIsModelJetski = 0xB9874E62FB539C94ull;
 constexpr uint64_t kIsModelHeli = 0x6241EB3F464A92E9ull;
 constexpr uint64_t kIsModelPlane = 0x535078529427C5E3ull;
 
+constexpr uint64_t kSetVehDoorControl = 0x457EB1302A80EF14ull;
 constexpr uint64_t kSetHeliBladesSpeed = 0xA8495F4E84092CC4ull;
 constexpr uint64_t kGetLandingGearState = 0xE0A329F24C24000Full;
 constexpr uint64_t kControlLandingGear = 0xEA900015AEBAFFA7ull;
@@ -408,6 +409,45 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
         if (sync_.reapply(e.id, now, cmd)) applyCommand(e.ref, classifyModel(e.model), cmd);
     }
     if (seenRefs_.size() > 2048) seenRefs_.clear();
+
+    // Doors, bonnet and boot of the cars this player stands at.
+    if (cfg_.lightsAndHorn && exists(me) && nativeExists(kGetVehDoorAngle)) {
+        const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE));
+        for (const auto& e : list) {
+            if (length(fromGame(ENTITY::GET_ENTITY_COORDS(e.ref, FALSE)) - at) > 7.f) continue;
+            const VehicleProfile prof = vehicleProfile(classifyModel(e.model));
+            if (!prof.hasDoors) continue;
+            uint8_t open = 0;
+            float ratio[8]{};
+            for (uint8_t i = 0; i < prof.maxDoors; ++i) {
+                ratio[i] = VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO(e.ref, i);
+                if (ratio[i] > 0.25f) open |= static_cast<uint8_t>(1u << i);
+            }
+            auto [seen, fresh] = doorLog_.try_emplace(e.id, open);
+            if ((fresh ? open != 0 : seen->second != open) && doorLogs_ < 40) {
+                ++doorLogs_;
+                char line[192];
+                std::snprintf(line, sizeof(line), "LuzLink: doors of car %u (%s): %02X, was %02X; bonnet %.2f, boot %.2f",
+                              unsigned(e.id), e.mine ? "yours" : "the partner's", open, fresh ? 0 : seen->second, ratio[4],
+                              ratio[5]);
+                logLine(line);
+            }
+            seen->second = open;
+            if (e.mine) continue;
+            std::vector<VehicleDetailAction> reports;
+            sync_.observeRemoteDoors(e.id, open, now, reports);
+            for (const auto& r : reports) link.post(encodeEvent(r));
+            // Open on the partner's car, still shut here: push it open.
+            const uint8_t want = static_cast<uint8_t>(sync_.ownerDoors(e.id) & ~open);
+            if (want && reports.empty() && nativeExists(kSetVehDoorControl) &&
+                (!nextDoorPush_ || timeDiff(now, nextDoorPush_) >= 0)) {
+                nextDoorPush_ = now + 1000u;
+                for (uint8_t i = 0; i < prof.maxDoors; ++i)
+                    if (want & (1u << i)) VEHICLE::SET_VEHICLE_DOOR_CONTROL(e.ref, i, 1, 1.f);
+            }
+        }
+        if (doorLog_.size() > 512) doorLog_.clear();
+    }
 
     // The cars around this player first: there the damage is seen, and with a hundred cars the round takes seconds.
     if (exists(me)) {

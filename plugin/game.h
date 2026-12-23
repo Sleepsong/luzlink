@@ -247,7 +247,7 @@ private:
     Boarding boarding_;
     uint32_t lastWarpRetryAt_ = 0;
     unsigned warpFails_ = 0, seatLogs_ = 0, ragLogs_ = 0;
-    uint32_t seatBlockedAt_ = 0, ragAt_ = 0;
+    uint32_t seatBlockedAt_ = 0, ragAt_ = 0, ragSince_ = 0;
     bool seated_ = false;
     int seatedSeat_ = -2;
     Vec3 lastTarget_{};

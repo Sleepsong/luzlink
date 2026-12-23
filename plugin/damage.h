@@ -60,6 +60,7 @@ private:
     bool prevMeleeAction_ = false;
     bool prevStealthKill_ = false;
     uint16_t localSwingSeq_ = 0;
+    int hitLogs_ = 0, partnerHitLogs_ = 0;
 };
 
 }  // namespace luzlink::game

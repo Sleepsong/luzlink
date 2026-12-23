@@ -788,8 +788,11 @@ void SharedWorld::followEntity(Entity e, Thing kind, const Description& desc, co
                 b.deadApplied = true;
             }
             const Vec3 miss = f.pos - position(e);
-            if (length(miss) > 4.f)
+            // Carried, dragged or thrown it has to follow closely; at rest it may lie a little differently.
+            const bool moved = length(f.vel) > 0.3f;
+            if (length(miss) > (moved ? 0.5f : 2.f))
                 ENTITY::SET_ENTITY_COORDS_NO_OFFSET(e, toGame(f.pos), FALSE, FALSE, FALSE, -1.f);
+            if (moved) ENTITY::SET_ENTITY_VELOCITY(e, toGame(f.vel));
             b.lastGait = Move::Ragdoll;
             return;
         }
@@ -1402,6 +1405,23 @@ bool applyVehicleModsBridge(Vehicle v, uint32_t presetHash, const std::vector<ui
     if (nativeExists(kSetVehicleDirtLevel))
         VEHICLE::SET_VEHICLE_DIRT_LEVEL(v, std::clamp(dirt / 255.f, 0.f, 1.f));
     return ok;
+}
+
+// What a car should look like and what it looks like: the first few, and police cars on a count of their own.
+void SharedWorld::logLooks(const char* whose, NetId id, Entity e, const Description& want, uint32_t base, uint32_t preset,
+                           int items, unsigned missing, unsigned tries) {
+    const bool law = nativeExists(kIsLawEnforcementVehicle) && ecs::canQueryLawVehicle(e) &&
+                     VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE(e) != FALSE;
+    int& left = law ? lawLooksLeft_ : looksLeft_;
+    if (left <= 0) return;
+    --left;
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "LuzLink: looks (%s): car %u model %016llX%s: base %08X/%08X, preset %08X/%08X, parts %zu/%d, %u missing, "
+                  "put on again %u times",
+                  whose, unsigned(id), static_cast<unsigned long long>(want.model), law ? " POLICE" : "", want.baseItem, base,
+                  want.presetHash, preset, want.modItems.size(), items, missing, tries);
+    logLine(line);
 }
 
 void SharedWorld::dropSpawn(Binding& b) {
@@ -2518,6 +2538,13 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         (!nextTrafficLine_ || timeDiff(now, nextTrafficLine_) >= 0)) {
         nextTrafficLine_ = now + 10000u;
         ++trafficLines_;
+        if (copsSeen_[0] + copsSeen_[1] + copsSeen_[2] + copsSeen_[3] > 0) {
+            char cops[160];
+            std::snprintf(cops, sizeof(cops), "LuzLink: police looks: %u at you, %u at the partner, %u at nobody, %u unknown",
+                          copsSeen_[0], copsSeen_[1], copsSeen_[2], copsSeen_[3]);
+            logLine(cops);
+            copsSeen_ = {};
+        }
         unsigned cars = 0, moving = 0, here2 = 0, waiting = 0, peds = 0;
         float farthest = 0.f;
         unsigned empty = 0, pedsHere = 0;
@@ -2874,6 +2901,9 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 ++heavyDescThisTick;
                 lastHeavyDescAt_ = now ? now : 1u;
                 Description fresh = readDescription(b.ref, kind, (s.desc.flags & kDescMission) != 0, true);
+                if (kind == Thing::Vehicle)
+                    logLooks("own", id, b.ref, fresh, fresh.baseItem, fresh.presetHash,
+                             static_cast<int>(fresh.modItems.size()), 0, 0);
                 if (sync_.updateDescription(id, std::move(fresh))) {
                     if (kind == Thing::Vehicle && onAppearanceUpdate_) onAppearanceUpdate_();
                     if (cfg_.probe) {
@@ -2951,17 +2981,22 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     const float dPup = length(f.pos - peerPos);
                     const bool targetingMe = PED::IS_PED_IN_COMBAT(b.ref, me) != FALSE;
                     const bool targetingPup = PED::IS_PED_IN_COMBAT(b.ref, puppet) != FALSE;
-                    if (dPup + 6.f < dMe && !targetingPup && !(targetingMe && dMe < 25.f) &&
-                        nativeExists(kTaskCombatPed)) {
+                    // The game's police only know this player as wanted. Whoever is clearly closer to the partner goes for
+                    // the partner; with both side by side, every other one.
+                    const bool forPartner = dPup + 6.f < dMe || (dPup < dMe + 6.f && (id & 1u) != 0);
+                    if (forPartner && !targetingPup && nativeExists(kTaskCombatPed))
                         TASK::TASK_COMBAT_PED(b.ref, puppet, 0, 0, 16, 0);
-                    }
+                    ++copsSeen_[targetingPup ? 1 : targetingMe ? 0 : 2];
+                } else {
+                    ++copsSeen_[3];
                 }
             }
             const bool canTransfer =
                 !suspended && !s.pinned && !blockedByPersonal &&
                 ((kind == Thing::Vehicle && (!localDrivesThis || yielded)) ||
-                 (kind == Thing::Ped && cfg_.pedHandoff && !isCopPed &&
-                  !(f.pedFlags & (kPedFlagDead | kPedFlagInVehicle))));
+                 // The dead go to whoever carries them; they are only given when asked for.
+                 (kind == Thing::Ped && cfg_.pedHandoff && !(f.pedFlags & kPedFlagInVehicle) &&
+                  (!isCopPed || (f.pedFlags & kPedFlagDead))));
             sync_.update(id, f, canTransfer);
             continue;
         }
@@ -3057,6 +3092,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             if (ok) {
                 b.appliedDescVersion = s.descVersion;
                 b.descRetryCount = 0;
+                b.looksAt = kind == Thing::Vehicle && vehicleLooks_ ? now + 1500u : 0u;
+                b.looksTries = 0;
             } else {
                 ++b.descRetryCount;
                 b.nextDescRetry = now + 750u * b.descRetryCount;
@@ -3069,10 +3106,48 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             }
         }
 
+        // Did the paint and parts stay on? Put on right after the car was made, some do not.
+        if (kind == Thing::Vehicle && b.looksAt && timeDiff(now, b.looksAt) >= 0 && b.appliedDescVersion == s.descVersion) {
+            b.looksAt = 0;
+            std::vector<uint32_t> have;
+            uint32_t base = 0, preset = 0;
+            const int n = readVehMods(b.ref, have, base, preset);
+            unsigned missing = 0;
+            for (const uint32_t item : s.desc.modItems)
+                if (item != 0 && std::find(have.begin(), have.end(), item) == have.end()) ++missing;
+            const bool wrong = missing > 0 || (s.desc.presetHash != 0 && s.desc.presetHash != preset);
+            if (wrong && b.looksTries < 3) {
+                ++b.looksTries;
+                applyDescription(b.ref, s.desc);
+                b.looksAt = now + 1500u;
+            }
+            logLooks("copy", id, b.ref, s.desc, base, preset, n, missing, b.looksTries);
+        }
+
         // Local player entered driver seat of remote car -> ask for ownership (when autoTakeover is active).
         if (kind == Thing::Vehicle && b.ref == car && localSeat == -1) {
             if (autoVehTakeover && (!b.asked || now - b.asked >= 1000) && sync_.request(link, id)) b.asked = now;
             continue;
+        }
+
+        // A body this player moves (carries, drags, throws) while it lies still for its owner: it becomes this player's,
+        // or it would be put back to where the owner has it.
+        if (kind == Thing::Ped && (f.pedFlags & kPedFlagDead) && !(f.pedFlags & kPedFlagInVehicle) && !car.valid()) {
+            const Vec3 at = position(b.ref);
+            const bool held = ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(b.ref, me) != FALSE;
+            if (length(at - here) < 4.f && (held || (length(f.pos - at) > 0.7f && length(f.vel) < 0.5f))) {
+                if (!b.asked || now - b.asked >= 400) {
+                    if (sync_.request(link, id) && bodyLogs_ < 20) {
+                        ++bodyLogs_;
+                        char line[128];
+                        std::snprintf(line, sizeof(line), "LuzLink: body %u: you move it%s, asking for it", unsigned(id),
+                                      held ? " (carried)" : "");
+                        logLine(line);
+                    }
+                    b.asked = now;
+                }
+                continue;
+            }
         }
 
         const bool localRidingOrEntering =

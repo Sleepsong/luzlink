@@ -1005,7 +1005,8 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
 
     if ((crouching_ && s.move != Move::Duck) || (leaning_ && s.move != Move::Cover) ||
         mode != PuppetMode::Velocity || seated_ || aiming_) endPosture();
-    if (s.move != Move::Ragdoll) ragRequested_ = false, ragAt_ = 0;
+    if (s.move != Move::Ragdoll) ragRequested_ = false, ragAt_ = 0, ragSince_ = 0;
+    else if (!ragSince_) ragSince_ = nowMs() ? nowMs() : 1u;
     if (!ground(s.move) || aiming_ || borrowed_ || seated_ || mode != PuppetMode::Velocity)
         poses_.stop(ped_);
     if (s.move == Move::Vehicle && veh && s.vehicle == veh->id) {
@@ -1226,7 +1227,8 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             const Order order = motionOrder(lastMove_, s.move);
             // Down as long as the partner is: the game's request lasts three quarters of a second at most. In the air too,
             // or nobody ever fell off anything.
-            if (rag && rag_ && !borrowed_ && nativeExists(0x54B629567F80CD9Aull) &&
+            // A stumble the partner catches at once is no fall: on this side it would be a whole second on the ground.
+            if (rag && rag_ && !borrowed_ && timeDiff(now, ragSince_) >= 220 && nativeExists(0x54B629567F80CD9Aull) &&
                 (!ragAt_ || timeDiff(now, ragAt_) >= 400)) {
                 // Renewed before it runs out, so that it lies as long as the partner does and gets up with them.
                 if (!PED::IS_PED_RAGDOLL(ped_)) {
@@ -1352,7 +1354,7 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             }
             // Let TASK_GO_TO_COORD_ANY_MEANS drive natural leg motion on foot; apply velocity nudge
             // only when noticeably lagging behind (>= 1.35 m XY or significant Z correction) so legs never skate.
-            if (!moving || missXY >= 1.35f || std::fabs(miss.z) > 0.75f || borrowed_ || aiming_) {
+            if (!moving || missXY >= 0.7f || std::fabs(miss.z) > 0.75f || borrowed_ || aiming_) {
                 ENTITY::SET_ENTITY_VELOCITY(ped_, toGame(go));
             }
             if (!borrowed_ && !aiming_) {  // aiming: the aim task walks it
