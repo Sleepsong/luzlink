@@ -343,6 +343,12 @@ void Ghost::handsUp() {
         say(german() ? "Geste gerade nicht möglich" : "Gesture unavailable right now", true, 2);
 }
 
+NetId Ghost::testShare(Entity car, uint32_t now) {
+    if (const NetId known = shared_.idOf(car)) return known;
+    std::lock_guard<std::recursive_mutex> lock(netLock_);
+    return shared_.adopt(car, Thing::Vehicle, now, EntityPriority::PlayerVehicle, false, &link_);
+}
+
 void Ghost::toggleLive() {
     if (source_ == Source::Net) return;  // a test for one player: in a session it threw the partner out
     if (source_ == Source::Live) {

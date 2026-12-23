@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "selftest.h"
 #include "card.h"
 #include "discord_rpc.h"
 #include "ghost.h"
@@ -299,6 +300,7 @@ void scriptBody() {
     if (g_fls != FLS_OUT_OF_INDEXES) FlsSetValue(g_fls, reinterpret_cast<void*>(1));
     if (!luz::ui::start(g_card.get(), 0.f)) logLine("LuzLink: could not start the card's renderer");
     const std::wstring home = homePath();
+    static luzlink::SelfTest selfTest(home);
     const std::wstring ini = home + L"\\settings\\LuzLink.ini";
     // On the heap, not the fiber's stack: LuzHook deletes the fiber before DllMain, which still says goodbye with it.
     auto* const ghostPtr = new Ghost();
@@ -665,6 +667,7 @@ void scriptBody() {
         if (ghost.status().swapNear) blockGameKey('T');  // beside the partner T is the swap's
         if (ghost.status().downed.peerNearRevivable) blockGameKey('E');  // S5.8: beside downed partner E revives
         ghost.tick();
+        selfTest.tick(ghost);
         g_bridge.interactionActive.store(ghost.status().interactionFrame.visible, std::memory_order_release);
         g_bridge.interactionNativeMode.store(ghost.status().interactionFrame.nativeMenuReplaced, std::memory_order_release);
         {

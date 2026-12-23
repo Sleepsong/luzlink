@@ -1,0 +1,529 @@
+#include "selftest.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <vector>
+
+#include "game.h"
+#include "ghost.h"
+#include "luzlink/animation.h"
+#include "luzlink/compat.h"
+#include "luzlink/events.h"
+#include "luzlink/link.h"
+#include "luzlink/motion.h"
+#include "luzlink/udp.h"
+#include "luzlink/vehdetail.h"
+#include "luzlink/wire.h"
+
+namespace luzlink {
+
+namespace {
+
+constexpr uint64_t kSultan = 0x17E47FD641C94862ull;
+constexpr uint64_t kApple = 0x69E30E7FA7364863ull;
+constexpr uint32_t kAppleHold = 0x7DACC751u, kAppleBite = 0xC50B23F7u;  // seen in a real session
+constexpr int kRightHand = 57005, kHead = 31086;
+
+bool there(Entity e) { return e.valid() && ENTITY::DOES_ENTITY_EXIST(e); }
+Vec3 at(Entity e) { return game::fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE)); }
+Vec3 bone(Entity e, int b) { return game::fromGame(PED::GET_PED_BONE_COORDS(e, b, Vector3{})); }
+
+enum class Verdict { Running, Pass, Fail, Skip };
+
+// The made-up partner: a guest on the same PC.
+struct Partner {
+    Udp udp;
+    Link link;
+    EntitySync things{false};
+    Pacer pacer;
+    AnimationSender poses;
+    PedState ped;
+    Animation pose;
+    Move sentMove = Move::Still;
+    uint32_t generation = 0, sentAt = 0, detailAt = 0;
+    NetId car = 0;             // the car it sits in
+    bool details = false;      // keeps telling how the car is, as one that is driven does
+    uint8_t doorsOwned = 0;
+    int engine = 1000;
+    int doorNews = 0, lastDoor = -1;
+    Vec3 hostPos{};
+    Move hostMove = Move::Still;
+    bool heardHost = false;
+    int hostDucks = 0;
+
+    bool start(uint16_t port, uint64_t model, uint32_t now) {
+        if (!udp.open(0)) return false;
+        PeerInfo me;
+        me.session = (static_cast<uint32_t>(GetTickCount64()) * 2654435761u) | 1u;
+        me.build = getGameVersion();
+        me.hook = getHookVersion();
+        me.version = kLinkVersion;
+        me.model = model;
+        me.name = "Self test";
+        ped.model = model;
+        link.start(Link::Role::Guest, resolve("127.0.0.1", port), me, now);
+        return true;
+    }
+
+    void stop() {
+        link.stop();
+        for (auto& o : link.outbox()) udp.send(o.to, o.data);
+        link.outbox().clear();
+        udp.close();
+    }
+
+    bool connected() const { return link.state() == Link::State::Connected; }
+    bool owns(NetId id) const {
+        const auto* t = things.find(id);
+        return t && t->mine;
+    }
+
+    void take(const std::vector<uint8_t>& msg) {
+        if (msg.empty()) return;
+        VehicleDetailAction door;
+        if (decodeEvent(msg, door) && door.op == VehicleDetailOp::DoorToggle) {
+            ++doorNews;
+            lastDoor = door.index;
+            const uint8_t bit = static_cast<uint8_t>(1u << door.index);
+            if (door.flags & kVehDetailActActive) doorsOwned |= bit;
+            else doorsOwned &= static_cast<uint8_t>(~bit);
+            return;
+        }
+        if (msg[0] == static_cast<uint8_t>(Msg::Ped)) {
+            Reader r(msg.data() + 1, msg.size() - 1);
+            PedState s;
+            if (decode(r, s)) {
+                hostPos = s.pos;
+                hostMove = s.move;
+                heardHost = true;
+                if (s.move == Move::Duck) ++hostDucks;
+            }
+        }
+    }
+
+    void tick(uint32_t now) {
+        Addr from;
+        std::vector<uint8_t> pkt;
+        while (udp.receive(from, pkt)) link.onPacket(from, pkt.data(), pkt.size(), now);
+        link.tick(now);
+        if (link.generation() != generation) {
+            generation = link.generation();
+            things = EntitySync(false);
+            poses = {};
+            link.post(encodeEvent(ProfileEvent{"Self test", ped.model, kLinkVersion, false, {}}));
+        }
+        for (const auto& d : link.inbox()) {
+            things.receive(link, d, now);
+            take(d.data);
+        }
+        link.inbox().clear();
+        if (connected() && (!sentAt || timeDiff(now, sentAt) >= 33)) {
+            sentAt = now ? now : 1u;
+            ped.timeMs = now;
+            ped.hasModel = true;
+            if (motionEdge(sentMove, ped.move)) link.post(encodeEvent(MotionEvent{ped}));
+            sentMove = ped.move;
+            Writer w;
+            encode(ped, w);
+            link.send(w.bytes());
+            Animation a = pose;
+            const Update u = poses.sample(a, now);
+            if (u != Update::Quiet) {
+                if (u == Update::Edge) link.post(animationPacket(a, true));
+                else link.send(animationPacket(a, false));
+            }
+            if (car && owns(car)) {
+                EntityFrame f = things.find(car)->frame;
+                f.timeMs = now;
+                f.vel = {};
+                f.vehFlags |= kVehFlagEngineOn;
+                f.seats |= 1u;
+                things.update(car, f, false);
+                if (details && (!detailAt || timeDiff(now, detailAt) >= 350)) {
+                    detailAt = now;
+                    VehicleDetailState s;
+                    s.timeMs = now;
+                    s.netId = car;
+                    s.kind = VehicleKind::Car;
+                    engine = engine > 700 ? engine - 12 : 1000;
+                    s.engineHp = static_cast<int16_t>(engine);
+                    s.doorOpenMask = doorsOwned;
+                    Writer dw;
+                    encode(s, dw);
+                    link.send(dw.bytes());
+                }
+            }
+            if (heardHost) things.publish(link, pacer, hostPos, now);
+        }
+        link.flush(now);
+        for (auto& o : link.outbox()) udp.send(o.to, o.data);
+        link.outbox().clear();
+    }
+};
+
+}  // namespace
+
+struct SelfTest::Impl {
+    std::wstring dev, trigger, log;
+    std::unique_ptr<Partner> other;
+    struct Test {
+        const char* name;
+        uint32_t limitMs;
+        std::function<Verdict(Ghost&, uint32_t now, uint32_t t, std::string& note)> step;
+    };
+    std::vector<Test> tests;
+    size_t current = 0;
+    bool active = false, begun = false;
+    uint32_t startedAt = 0, lookAt = 0, settleAt = 0;
+    int passed = 0, failed = 0, skipped = 0;
+
+    // What the tests share.
+    Vec3 spot{};
+    float heading = 0.f;
+    float tall = 0.f, low = 9.f;
+    float restHand = 9.f, biteHand = 9.f;
+    int samples = 0, lowSamples = 0, step = 0;
+    uint32_t stepAt = 0;
+    Entity car{};
+    NetId carId = 0;
+
+    void write(const char* fmt, ...) {
+        char b[400];
+        va_list a;
+        va_start(a, fmt);
+        std::vsnprintf(b, sizeof(b), fmt, a);
+        va_end(a);
+        logLine((std::string("LuzLink: SELFTEST ") + b).c_str());
+        if (FILE* f = _wfsopen(log.c_str(), L"a", _SH_DENYNO)) {
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            std::fprintf(f, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, b);
+            std::fclose(f);
+        }
+    }
+
+    static std::string say(const char* fmt, ...) {
+        char b[300];
+        va_list a;
+        va_start(a, fmt);
+        std::vsnprintf(b, sizeof(b), fmt, a);
+        va_end(a);
+        return b;
+    }
+
+    Entity figure(Ghost& g) const { return g.testFigure(); }
+
+    void stand() {
+        other->ped.pos = spot;
+        other->ped.vel = {};
+        other->ped.heading = heading;
+        other->ped.move = Move::Still;
+        other->ped.seat = kNoSeat;
+        other->ped.vehicle = 0;
+        other->ped.sharedVehicle = false;
+        other->pose = {};
+    }
+
+    void build(bool all) {
+        tests.clear();
+        tests.push_back({"join: the partner connects and its figure appears", 45000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             if (step == 0) {
+                                 const Entity me = game::activeLocalPed();
+                                 heading = ENTITY::GET_ENTITY_HEADING(me);
+                                 spot = at(me) + Vec3{std::cos(heading) * 2.5f, std::sin(heading) * 2.5f, 0.f};
+                                 if (!g.host()) return note = "could not open a session", Verdict::Fail;
+                                 other = std::make_unique<Partner>();
+                                 const uint64_t mine = game::modelOf(me);
+                                 if (!other->start(g.hostPort(), mine == game::kLeadA ? game::kLeadB : game::kLeadA, now))
+                                     return note = "no socket for the partner", Verdict::Fail;
+                                 stand();
+                                 step = 1;
+                             }
+                             if (!there(figure(g))) return Verdict::Running;
+                             if (step == 1) step = 2, stepAt = now;
+                             if (timeDiff(now, stepAt) < 8000) return Verdict::Running;
+                             note = say("after %.1f s, held for 8 s", (t - 8000) / 1000.f);
+                             return Verdict::Pass;
+                         }});
+        tests.push_back({"stand: the figure is where the partner is", 9000,
+                         [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
+                             stand();
+                             if (t < 4000) return Verdict::Running;
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             tall = game::headHeight(f);
+                             const float off = lengthXY(at(f) - spot);
+                             note = say("%.2f m off, head %.2f m above the middle, visible %d", off, tall, ENTITY::IS_ENTITY_VISIBLE(f) ? 1 : 0);
+                             return off < 1.5f && ENTITY::IS_ENTITY_VISIBLE(f) ? Verdict::Pass : Verdict::Fail;
+                         }});
+        auto crouch = [this](Ghost& g, uint32_t t, bool walking, std::string& note) {
+            const Entity f = figure(g);
+            if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+            if (tall <= 0.f) return note = "the head's height cannot be read", Verdict::Skip;
+            stand();
+            other->ped.move = Move::Duck;
+            if (walking) {
+                const float along = std::sin(t / 2500.f) * 3.f, speed = std::cos(t / 2500.f) * 1.2f;
+                const Vec3 ahead{-std::sin(heading), std::cos(heading), 0.f};
+                other->ped.pos = spot + ahead * along;
+                other->ped.vel = ahead * speed;
+            }
+            if (t > 2500 && t < 7000) {
+                const float h = game::headHeight(f);
+                ++samples;
+                low = std::min(low, h);
+                if (h > 0.f && h < tall * 0.86f) ++lowSamples;
+            }
+            if (t < 7000) return Verdict::Running;
+            if (t < 7100) stand();
+            if (t < 9500) return stand(), Verdict::Running;
+            const float after = game::headHeight(f);
+            note = say("low in %d of %d looks, lowest %.2f m (standing %.2f), up again %.2f m, %.2f m off", lowSamples, samples, low, tall,
+                       after, lengthXY(at(f) - spot));
+            return samples && lowSamples * 10 >= samples * 6 && after > tall * 0.9f ? Verdict::Pass : Verdict::Fail;
+        };
+        tests.push_back({"crouch: the figure crouches and gets up", 12000,
+                         [crouch](Ghost& g, uint32_t, uint32_t t, std::string& note) { return crouch(g, t, false, note); }});
+        tests.push_back({"crouch walk: the figure walks crouched", 12000,
+                         [crouch](Ghost& g, uint32_t, uint32_t t, std::string& note) { return crouch(g, t, true, note); }});
+        tests.push_back({"own crouch: this player's crouching is told", 9000,
+                         [this](Ghost&, uint32_t, uint32_t t, std::string& note) {
+                             const Entity me = game::activeLocalPed();
+                             stand();
+                             if (step == 0) {
+                                 step = 1;
+                                 other->hostDucks = 0;
+                                 restHand = game::headHeight(me);
+                                 TASK::TASK_SET_CROUCH_MOVEMENT(me, 1, TRUE);
+                             }
+                             low = std::min(low, game::headHeight(me));
+                             if (t < 4500) return Verdict::Running;
+                             TASK::TASK_SET_CROUCH_MOVEMENT(me, 0, FALSE);
+                             if (t < 6500) return Verdict::Running;
+                             note = say("head %.2f m standing, lowest %.2f m, told %d times", restHand, low, other->hostDucks);
+                             if (low > restHand * 0.86f) return note += "; the game did not make this player crouch", Verdict::Skip;
+                             return other->hostDucks > 20 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"eat: a bite brings the hand to the mouth", 14000,
+                         [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             const bool bite = t > 6000 && (t / 1000) % 3 == 0;
+                             other->pose.pose = t < 11000 ? Pose::Item : Pose::Off;
+                             if (t < 11000) {
+                                 other->pose.key = bite ? kAppleBite : kAppleHold;
+                                 other->pose.propModel = kApple;
+                                 other->pose.propSlot = 1;
+                             }
+                             const float d = length(bone(f, kRightHand) - bone(f, kHead));
+                             if (t > 3000 && t < 5500) restHand = std::min(restHand, d);
+                             if (bite) biteHand = std::min(biteHand, d);
+                             if (t < 12500) return Verdict::Running;
+                             note = say("hand to head: %.2f m holding, %.2f m biting", restHand, biteHand);
+                             return biteHand < 0.32f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"phone: the figure takes out its phone", 8000,
+                         [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             if (t < 5000) other->pose.pose = Pose::Phone, other->pose.key = 1;
+                             if (t > 1500 && t < 5000 && PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(f, FALSE)) ++samples;
+                             if (t < 6500) return Verdict::Running;
+                             note = say("on the phone in %d looks", samples);
+                             return samples > 10 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             if (step == 0) {
+                                 const Vec3 ahead{-std::sin(heading), std::cos(heading), 0.f};
+                                 const Vec3 p = at(game::activeLocalPed()) + ahead * 5.f + Vec3{0.f, 0.f, 0.4f};
+                                 Entity made{};
+                                 if (!spawnVehicle(kSultan, game::toGame(p), heading + 1.57f, &made) || !there(made))
+                                     return note = "no room for a car here", Verdict::Skip;
+                                 car = made;
+                                 ENTITY::SET_ENTITY_AS_MISSION_ENTITY(car, TRUE, TRUE);
+                                 carId = g.testShare(car, now);
+                                 if (!carId) return note = "the car could not be shared", Verdict::Fail;
+                                 step = 1;
+                                 stepAt = now;
+                             }
+                             stand();
+                             if (timeDiff(now, stepAt) < 1500) return Verdict::Running;
+                             ride();
+                             const bool in = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) == figure(g);
+                             if (step == 1 && in) step = 2, stepAt = now;
+                             if (step == 2 && timeDiff(now, stepAt) > 2500) {
+                                 note = say("in the seat after %.1f s, still there: %d", (t - 4000) / 1000.f, in ? 1 : 0);
+                                 return in ? Verdict::Pass : Verdict::Fail;
+                             }
+                             return Verdict::Running;
+                         }});
+        tests.push_back({"owner: the car goes over to the partner", 12000,
+                         [this](Ghost&, uint32_t now, uint32_t t, std::string& note) {
+                             if (!carId) return note = "no car", Verdict::Skip;
+                             ride();
+                             if (!other->owns(carId) && (!stepAt || timeDiff(now, stepAt) >= 1000)) stepAt = now, other->things.request(other->link, carId);
+                             if (!other->owns(carId)) return Verdict::Running;
+                             other->car = carId;
+                             note = say("after %.1f s", t / 1000.f);
+                             return Verdict::Pass;
+                         }});
+        auto board = [this](Ghost& g, uint32_t now, uint32_t t, bool wanted, std::string& note) {
+            if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+            ride();
+            const Entity me = game::activeLocalPed(), f = figure(g);
+            if (step == 0) {
+                step = 1;
+                if (wanted) PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, 1);
+                stepAt = now;
+            }
+            if (step == 1 && timeDiff(now, stepAt) > 800) {
+                step = 2;
+                TASK::TASK_ENTER_VEHICLE(me, car, 10000, -1, 1.f, 1);  // the driver's door, as the game does with stars
+            }
+            const Entity driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1);
+            if (step >= 2 && driver != f) ++samples;
+            const int seat = game::seatOf(me, car);
+            if (step == 2 && seat >= 0) step = 3, stepAt = now;
+            if (step == 3 && timeDiff(now, stepAt) > 3000) {
+                if (wanted) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+                note = say("you in seat %d, partner at the wheel: %d, out of it in %d looks", seat, driver == f ? 1 : 0, samples);
+                return seat >= 0 && driver == f ? Verdict::Pass : Verdict::Fail;
+            }
+            if (t > 14000) {
+                if (wanted) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+                note = say("you in seat %d, partner at the wheel: %d, out of it in %d looks", seat, driver == f ? 1 : 0, samples);
+                return Verdict::Fail;
+            }
+            return Verdict::Running;
+        };
+        tests.push_back({"seat: getting in beside the partner", 16000,
+                         [board](Ghost& g, uint32_t now, uint32_t t, std::string& note) { return board(g, now, t, false, note); }});
+        tests.push_back({"door: every move of your door is told while the car reports", 16000,
+                         [this](Ghost&, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity me = game::activeLocalPed();
+                             if (!carId || game::seatOf(me, car) < 0) return note = "not in the car", Verdict::Skip;
+                             ride();
+                             other->details = true;
+                             if (t < 2000) return other->doorNews = 0, Verdict::Running;
+                             if (step < 10 && (!stepAt || timeDiff(now, stepAt) >= 1100)) {
+                                 stepAt = now;
+                                 if (step % 2 == 0) VEHICLE::SET_VEHICLE_DOOR_OPEN(car, 2, FALSE, FALSE);
+                                 else VEHICLE::SET_VEHICLE_DOOR_SHUT(car, 2, FALSE);
+                                 ++step;
+                             }
+                             if (step < 10 || timeDiff(now, stepAt) < 1500) return Verdict::Running;
+                             other->details = false;
+                             note = say("moved 10 times, told %d times, last door %d", other->doorNews, other->lastDoor);
+                             return other->doorNews >= 9 && other->doorNews <= 11 && other->lastDoor == 2 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"out: you get out again", 12000,
+                         [this](Ghost&, uint32_t now, uint32_t, std::string& note) {
+                             const Entity me = game::activeLocalPed();
+                             if (!carId) return note = "no car", Verdict::Skip;
+                             ride();
+                             if (step == 0) step = 1, TASK::TASK_LEAVE_VEHICLE(me, car, 0, Entity{}, 0, 0);
+                             if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) return Verdict::Running;
+                             if (step == 1) step = 2, stepAt = now;
+                             return timeDiff(now, stepAt) < 2000 ? Verdict::Running : Verdict::Pass;
+                         }});
+        tests.push_back({"seat with a star: the partner is not thrown out", 16000,
+                         [board](Ghost& g, uint32_t now, uint32_t t, std::string& note) { return board(g, now, t, true, note); }});
+        (void)all;
+    }
+
+    // The partner at the wheel of the car.
+    void ride() {
+        stand();
+        if (there(car)) other->ped.pos = at(car);
+        other->ped.move = Move::Vehicle;
+        other->ped.seat = 0;
+        other->ped.vehicle = carId;
+        other->ped.sharedVehicle = true;
+    }
+
+    void finish(Ghost& g) {
+        write("DONE: %d passed, %d failed, %d skipped", passed, failed, skipped);
+        const Entity me = game::activeLocalPed();
+        if (there(car) && there(me) && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) TASK::TASK_LEAVE_VEHICLE(me, car, 0, Entity{}, 0, 0);
+        if (there(me)) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+        if (other) other->stop();
+        other.reset();
+        g.leave();
+        if (there(car)) {
+            Entity gone = car;
+            alignas(16) Entity ref = gone;
+            ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&ref));
+        }
+        car = {};
+        carId = 0;
+        active = false;
+    }
+
+    void tick(Ghost& g) {
+        const uint32_t now = game::nowMs();
+        if (!active) {
+            if (lookAt && timeDiff(now, lookAt) < 2000) return;
+            lookAt = now ? now : 1u;
+            if (GetFileAttributesW(trigger.c_str()) == INVALID_FILE_ATTRIBUTES) return settleAt = 0, void();
+            const Entity me = game::activeLocalPed();
+            const bool ready = there(me) && !g.inSession() && PED::IS_PED_ON_FOOT(me) && !ENTITY::IS_ENTITY_DEAD(me) &&
+                               PLAYER::IS_PLAYER_CONTROL_ON(game::activeLocalPlayerId());
+            if (!ready) return settleAt = 0, void();
+            if (!settleAt) return settleAt = now ? now : 1u, void();
+            if (timeDiff(now, settleAt) < 15000) return;  // the world around is loaded by then
+            DeleteFileW(trigger.c_str());
+            active = true;
+            begun = false;
+            current = 0;
+            passed = failed = skipped = 0;
+            build(true);
+            write("START: %zu tests, LuzLink of %s %s", tests.size(), __DATE__, __TIME__);
+        }
+        if (other) other->tick(now);
+        if (current >= tests.size()) return finish(g);
+        Test& test = tests[current];
+        if (!begun) {
+            begun = true;
+            startedAt = now;
+            step = samples = lowSamples = 0;
+            stepAt = 0;
+            low = restHand = biteHand = 9.f;
+            write("begin %s", test.name);
+        }
+        const uint32_t t = static_cast<uint32_t>(timeDiff(now, startedAt));
+        std::string note;
+        Verdict v = Verdict::Fail;
+        if (current > 0 && (!other || !other->connected())) note = "the connection is gone";
+        else v = test.step(g, now, t, note);
+        if (v == Verdict::Running) {
+            if (t < test.limitMs) return;
+            v = Verdict::Fail;
+            note = note.empty() ? "not done in time" : note;
+        }
+        (v == Verdict::Pass ? passed : v == Verdict::Skip ? skipped : failed)++;
+        write("%s %s: %s", v == Verdict::Pass ? "PASS" : v == Verdict::Skip ? "SKIP" : "FAIL", test.name, note.c_str());
+        begun = false;
+        if (current == 0 && v != Verdict::Pass) return finish(g);
+        ++current;
+    }
+};
+
+SelfTest::SelfTest(const std::wstring& home) : p_(std::make_unique<Impl>()) {
+    p_->dev = home + L"\\dev";
+    p_->trigger = p_->dev + L"\\selftest.txt";
+    p_->log = p_->dev + L"\\SelfTest.log";
+}
+SelfTest::~SelfTest() = default;
+bool SelfTest::running() const { return p_->active; }
+void SelfTest::tick(Ghost& ghost) { p_->tick(ghost); }
+
+}  // namespace luzlink

@@ -120,6 +120,7 @@ bool standsOn(Entity ped, Entity v);
 // The seat PED sits in, -1 the driver's, -2 none. Asked of the car, seat by seat: the check that used to stand before
 // GET_SEAT_PED_IS_USING said no for everybody, and whoever has no known seat counts as the driver.
 int seatOf(Entity ped, Entity car);
+float headHeight(Entity ped);  // the head above the middle of the body, -1 when it cannot be told
 bool applyVehicleModsBridge(Vehicle v, uint32_t presetHash, const std::vector<uint32_t>& items, uint8_t dirt);
 
 // The world (0.4.0): the host reads its time and weather, the guest takes them.
