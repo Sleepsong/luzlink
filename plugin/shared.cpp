@@ -179,7 +179,7 @@ int fallbackGetVehicleModItems(Vehicle veh, uint32_t* outItems, int cap, uint32_
     return static_cast<int>(count);
 }
 
-// A car can have more parts than a description carries (150 were seen, a description holds 128). Of such a car only the
+// A car can have more parts than a description carries (a description holds 255). Of such a car only the
 // parts sent are put on. Taking off "the others" stripped it of parts nobody had meant, on some the whole body.
 constexpr size_t kReadVehicleMods = 384;
 

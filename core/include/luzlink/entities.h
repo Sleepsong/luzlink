@@ -37,7 +37,7 @@ constexpr uint8_t kDescPersonalVehicle = 1u << 7;  // S4.9: player's own persona
 constexpr uint8_t kDescValidMask = kDescMission | kDescHasVehicleMods | kDescHasPedKits | kDescAnimal |
                                    kDescDangerousAnimal | kDescLargeAnimal | kDescHasPlateText | kDescPersonalVehicle;
 
-constexpr size_t kMaxEntityVehicleMods = 128;
+constexpr size_t kMaxEntityVehicleMods = 255;  // the count is one byte; 150 were seen on ordinary cars
 constexpr size_t kMaxPlateTextLen = 8;
 
 // Ped state flags carried on Msg::Entity and Create/Give.
@@ -84,7 +84,7 @@ struct Description {
     int8_t windowTint = -1;           // -1 = default/untouched
     uint32_t plateType = 0;           // GET_VEHICLE_PLATE_TYPE
     std::string plateText;            // S4.4: optional sanitized plate text (<= 8 ASCII chars, 0 wire bytes when empty)
-    std::vector<uint32_t> modItems;   // canonical sorted unique non-zero mod-item hashes (<= 128)
+    std::vector<uint32_t> modItems;   // canonical sorted unique non-zero mod-item hashes (<= 255)
 
     // Ped appearance (reusing S2.6 OutfitKit; populated only for Thing::Ped).
     uint32_t outfitHash = 0;
