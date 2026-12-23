@@ -405,6 +405,13 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
     }
     if (started_) {
         if (a.pose == Pose::Phone && timeDiff(now, renewed_) >= 500) {
+            // Not taken out, as when the figure was still getting out of a car: again.
+            if (phoneTries_ < 8 && !PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(p, FALSE) && !MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE(p) &&
+                !PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE)) {
+                ++phoneTries_;
+                MOBILE::_CREATE_MOBILE_PHONE_FOR_PED(p, FALSE, static_cast<int>(a.key), 1.f, FALSE, 0, FALSE);
+                MOBILE::_SET_MOBILE_PHONE_STATE_FOR_PED(p, a.key);
+            }
             MOBILE::_SET_MOBILE_PHONE_TASK_STATE_FOR_PED(p, a.key, TRUE, 1.f);
             renewed_ = now;
         }
@@ -469,6 +476,7 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
         TASK::TASK_HANDS_UP(p, 1200, Entity{}, -1, 0);
         break;
     case Pose::Phone:
+        phoneTries_ = 0;
         // Somebody without a phone in the hand has no state to set.
         if (!MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE(p))
             MOBILE::_CREATE_MOBILE_PHONE_FOR_PED(p, FALSE, static_cast<int>(a.key), 1.f, FALSE, 0, FALSE);

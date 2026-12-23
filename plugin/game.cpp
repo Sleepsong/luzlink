@@ -637,8 +637,11 @@ bool CrouchWatch::sample(float head, bool onFeet) {
         if (!onFeet) low = false;
         return low;
     }
-    tall = std::max(tall - 0.0002f, std::min(head, 1.0f));
-    const bool now = head < tall * (low ? 0.84f : 0.76f);
+    // On the way into a car and out of it the head is far above: that is nobody's height standing. Crouched it is near 0
+    // (standing 0.5 to 0.66), bending down at a car's door is not crouching.
+    if (head > 0.8f) return low;
+    tall = std::max(tall - 0.0002f, head);
+    const bool now = head < tall * (low ? 0.65f : 0.52f);
     streak = now == low ? 0 : streak + 1;
     if (streak >= 3) low = now, streak = 0;
     return low;
@@ -1129,7 +1132,7 @@ void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mod
     if (mode == PuppetMode::Velocity && !borrowed_ && !seated_ && alive()) {
         const uint32_t t = nowMs();
         const float head = headHeight(ped_);
-        if (!crouching_ && head > 0.f && ground(s.move)) figureTall_ = std::max(figureTall_ - 0.0002f, std::min(head, 1.f));
+        if (!crouching_ && head > 0.f && head < 0.8f && ground(s.move)) figureTall_ = std::max(figureTall_ - 0.0002f, head);
         if (lowWanted && !PED::IS_PED_RAGDOLL(ped_)) {
             if (!crouching_) {
                 crouching_ = true;

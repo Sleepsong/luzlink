@@ -43,6 +43,7 @@ private:
     uint64_t propTaskModel_ = 0, propEntModel_ = 0;
     uint8_t propSlot_ = 0;
     Entity propEnt_{};
+    int phoneTries_ = 0;
     bool faceTarget(Entity p, const Animation& a, const GestureReader& local) const;
     void clearProp(Entity p);
     void syncProp(Entity p, uint64_t propModel, uint8_t propSlot, uint32_t now);
