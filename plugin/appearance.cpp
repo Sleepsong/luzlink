@@ -138,7 +138,7 @@ FallbackPendingCol g_fbPendingOutfits[16];
 // background task. That call wants the task's type, a number that differs between script programs. Until then it got 0,
 // some other type: the game wrote its result over the script heap and its allocator crashed within two seconds, on Proton
 // and on Windows. [appearance] kits=0 turns the pieces off, and leaves only outfits as a whole, which the leads don't have.
-bool g_kits = true;
+bool g_kits = false;  // off: with the right type it crashed all the same. The run that survived had put in 4 pieces, the others 38
 uint64_t g_typeHash = 0;  // the task type's name, the same in every program; learned once, kept in the ini
 bool g_typeCame = false;  // from the partner, after clothes were turned down for want of it
 int g_stagedLogs = 0;
@@ -443,7 +443,7 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     wchar_t type[32] = {};
     GetPrivateProfileStringW(L"appearance", L"task_type", L"0", type, 32, iniPath.c_str());
     g_typeHash = wcstoull(type, nullptr, 0);
-    g_kits = iniInt(iniPath, L"appearance", L"kits", 1) != 0;
+    g_kits = iniInt(iniPath, L"appearance", L"kits", 0) != 0;
     if (iniInt(iniPath, L"appearance", L"dressing", 0) != 0) {
         WritePrivateProfileStringW(L"appearance", L"dressing", L"0", iniPath.c_str());
         WritePrivateProfileStringW(L"appearance", L"kits_crashed", L"1", iniPath.c_str());
