@@ -428,7 +428,7 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
                 Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
                 // The arm stops short, and it is the food that has to arrive, not the wrist: as much further.
                 Vec3 more = (mouth - fromGame(ENTITY::GET_ENTITY_COORDS(propEnt_, FALSE))) * 0.6f;
-                if (const float far = length(more); far > 0.25f) more = more * (0.25f / far);
+                if (const float reach = length(more); reach > 0.25f) more = more * (0.25f / reach);
                 mouth = mouth + more;
                 PED::SET_PED_CAN_ARM_IK(p, TRUE);
                 PED::SET_IK_TARGET(p, a.propSlot == 2 ? 3 : 4, Entity{}, -1, toGame(mouth), 0, 250, 300);
