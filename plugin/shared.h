@@ -230,6 +230,7 @@ private:
     bool host_ = true;
     NetId swapTransferId_ = 0;  // S4.3: vehicle currently executing a cooperative driver swap
     NetId carjackYieldId_ = 0;  // S4.10: vehicle currently yielding driver seat after approved NPC carjack
+    Entity puppetSeen_{};  // the partner's figure at the last tick
     NetId personalLockId_ = 0;  // S4.9: own personal vehicle blocking partner takeover (PassengerOnly/Locked)
     EntitySync sync_;
     PopulationController pop_;

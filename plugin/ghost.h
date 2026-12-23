@@ -119,6 +119,8 @@ public:
     // For selftest.cpp: the partner's figure, and a car of this game shared with the partner.
     Entity testFigure() const { return puppet_.alive() ? puppet_.ped() : Entity{}; }
     NetId testShare(Entity car, uint32_t now);
+    Entity testProp() const { return puppet_.heldProp(); }
+    void testSay(const std::string& text) { say(text, true, 0); }
     std::string testHandover(NetId id) const { return shared_.handoverState(id); }
     // Up over the city and down beside the partner (S9.4), any time in a session.
     bool flyToPartner();

@@ -260,6 +260,7 @@ public:
     const std::string& adoptNote() const { return adoptNote_; }
     std::string takeLaterNote() { std::string n; n.swap(laterNote_); return n; }  // where it is now (its car's position while it sits in one)
     Entity ped() const { return ped_; }
+    Entity heldProp() const { return poses_.prop(); }
     float error() const { return error_; }    // metres across the ground between where it is and where it was sent
     float errorZ() const { return errorZ_; }  // metres above (+) or below (-) where it was sent
     bool snapped() const { return snapped_; }  // true when the last apply() had to hard-place the puppet (S1.9)

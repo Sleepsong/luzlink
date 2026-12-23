@@ -2229,7 +2229,9 @@ void SharedWorld::receive(Link& link, const Link::Delivery& delivery, uint32_t n
         const auto it = bindings_.find(m.frame.id);
         if (s && s->mine && s->desc.kind == Thing::Vehicle && it != bindings_.end()) {
             const auto e = it->second.ref;
-            if (!exists(e) || e == playerCar() || VEHICLE::GET_PED_IN_VEHICLE_SEAT(e, -1).valid())
+            // The partner's figure at the wheel is no reason to refuse: the partner is the one who asks.
+            const Entity driver = exists(e) ? VEHICLE::GET_PED_IN_VEHICLE_SEAT(e, -1) : Entity{};
+            if (!exists(e) || e == playerCar() || (driver.valid() && driver != puppetSeen_))
                 sync_.update(m.frame.id, s->frame, false);
         }
     }
@@ -2255,6 +2257,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                        const std::function<bool(Entity)>& bodyOwns, bool shareCops, bool targetPuppet,
                        bool autoVehTakeover, FrameBudgetGovernor* perf) {
     pollPendingOutfitsBridge();
+    puppetSeen_ = puppet;
     if (!cfg_.enabled) return;
     const auto& lf = localFrame();
     const Entity me = lf.valid ? lf.me : PLAYER::PLAYER_PED_ID();

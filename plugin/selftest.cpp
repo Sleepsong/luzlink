@@ -38,6 +38,24 @@ float handToHead(Entity e) {
     return length(hand - head);
 }
 
+// How a thing lies in the hand, raw: the bones and the thing, places and turns, to work out from.
+std::string grip(Entity ped, Entity thing) {
+    std::string out;
+    char b[200];
+    for (const int hash : {game::kBoneRightGrip, game::kBoneRightHand, static_cast<int>(0x3331F5D7u)}) {
+        const int i = PED::GET_PED_BONE_INDEX(ped, hash);
+        if (i < 0) continue;
+        const Vec3 p = game::fromGame(ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, i));
+        const Vec3 r = game::fromGame(ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE(ped, i, FALSE, 2));
+        std::snprintf(b, sizeof(b), "bone %08X/%d (%.3f %.3f %.3f | %.3f %.3f %.3f) ", static_cast<unsigned>(hash), i, p.x, p.y, p.z, r.x, r.y, r.z);
+        out += b;
+    }
+    const Vec3 p = at(thing), r = game::fromGame(ENTITY::GET_ENTITY_ROTATION(thing, 2));
+    std::snprintf(b, sizeof(b), "thing %016llX (%.3f %.3f %.3f | %.3f %.3f %.3f)", static_cast<unsigned long long>(game::modelOf(thing)), p.x, p.y,
+                  p.z, r.x, r.y, r.z);
+    return out + b;
+}
+
 enum class Verdict { Running, Pass, Fail, Skip };
 
 // The made-up partner: a guest on the same PC.
@@ -329,6 +347,7 @@ struct SelfTest::Impl {
                                  other->pose.propModel = kApple;
                                  other->pose.propSlot = 1;
                              }
+                             if (t > 4000 && step == 0 && there(g.testProp())) step = 1, write("  figure's grip: %s", grip(f, g.testProp()).c_str());
                              const float d = handToHead(f);
                              if (d < 0.f) return note = "the bones cannot be read", Verdict::Skip;
                              if (t > 3000 && t < 5500) restHand = std::min(restHand, d);
@@ -453,8 +472,6 @@ struct SelfTest::Impl {
                              if (step == 1) step = 2, stepAt = now;
                              return timeDiff(now, stepAt) < 2000 ? Verdict::Running : Verdict::Pass;
                          }});
-        tests.push_back({"seat with a star: the partner is not thrown out", 16000,
-                         [board](Ghost& g, uint32_t now, uint32_t t, std::string& note) { return board(g, now, t, true, note); }});
         tests.push_back({"phone: the figure takes out its phone", 14000,
                          [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
                              const Entity f = figure(g);
@@ -467,6 +484,47 @@ struct SelfTest::Impl {
                              if (t < 11000) return Verdict::Running;
                              note = say("on the phone in %d looks", samples);
                              return samples > 10 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"YOU, star: press your enter-vehicle button at the car", 62000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                             ride();
+                             const Entity me = game::activeLocalPed(), f = figure(g);
+                             const Entity driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1);
+                             if (step == 0) {
+                                 if (driver != f && t < 6000) return Verdict::Running;
+                                 step = 1;
+                                 PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, 1);
+                                 g.testSay("SELF TEST: go to the driver's door and press your ENTER VEHICLE button once");
+                             }
+                             const int seat = game::seatOf(me, car);
+                             if (driver != f) ++samples;
+                             if (step == 1 && seat >= -1) step = 2, stepAt = now;
+                             const bool over = t > 58000;
+                             if (!over && !(step == 2 && timeDiff(now, stepAt) > 3000)) return Verdict::Running;
+                             PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+                             note = say("you in seat %d, partner at the wheel: %d, out of it in %d looks", seat, driver == f ? 1 : 0, samples);
+                             if (over && step == 1 && samples == 0) return note += "; you did not get in", Verdict::Skip;
+                             return seat >= 0 && driver == f && samples < 5 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"YOU, food: eat something from your bag", 92000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity me = game::activeLocalPed();
+                             stand();
+                             other->ped.pos = at(me) + Vec3{std::cos(heading) * 2.5f, std::sin(heading) * 2.5f, 0.f};
+                             if (step == 0) step = 1, g.testSay("SELF TEST: get out and eat something (an apple if you have one)");
+                             Entity held = ENTITY::_GET_PED_RIGHT_HAND_ENTITY(me);
+                             if (!there(held)) held = ENTITY::_GET_PED_LEFT_HAND_ENTITY(me);
+                             const bool food = there(held) && ENTITY::IS_ENTITY_AN_OBJECT(held) &&
+                                               held != WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX(me, 0);
+                             if (food && samples < 10 && (!stepAt || timeDiff(now, stepAt) >= 700)) {
+                                 stepAt = now;
+                                 ++samples;
+                                 write("  your grip: %s", grip(me, held).c_str());
+                             }
+                             if (samples < 10 && !(samples && timeDiff(now, stepAt) > 5000) && t < 88000) return Verdict::Running;
+                             note = say("measured %d times", samples);
+                             return samples ? Verdict::Pass : Verdict::Skip;
                          }});
         (void)all;
     }
