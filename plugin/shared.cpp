@@ -3118,7 +3118,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             const bool wrong = missing > 0 || (s.desc.presetHash != 0 && s.desc.presetHash != preset);
             if (wrong && b.looksTries < 3) {
                 ++b.looksTries;
-                applyDescription(b.ref, s.desc);
+                applyDescription(b.ref, s.desc, nullptr);
                 b.looksAt = now + 1500u;
             }
             logLooks("copy", id, b.ref, s.desc, base, preset, n, missing, b.looksTries);
