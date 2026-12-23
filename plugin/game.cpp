@@ -612,33 +612,27 @@ bool LocalReader::readVitals(uint32_t now, VitalsState& out) {
     return true;
 }
 
-// How far the head is above the middle of the body; -1 when it cannot be told.
+bool bonePos(Entity ped, int bone, Vec3& out) {
+    out = fromGame(PED::GET_PED_BONE_COORDS(ped, bone, Vector3{}));
+    const float d = length(out - fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE)));
+    return std::isfinite(d) && d > 0.03f && d < 2.5f;
+}
+
 float headHeight(Entity ped) {
-    static const int kHead[2] = {static_cast<int>(0u), 31086};
-    static int named = 0;
-    if (!named) {
-        uint32_t h = 0;
-        for (const char* c = "skel_head"; *c; ++c) {
-            h += static_cast<uint8_t>(*c);
-            h += h << 10;
-            h ^= h >> 6;
-        }
-        h += h << 3;
-        h ^= h >> 11;
-        h += h << 15;
-        named = static_cast<int>(h);
-    }
     const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE));
-    for (const int bone : {named, kHead[1]}) {
-        const Vec3 d = fromGame(PED::GET_PED_BONE_COORDS(ped, bone, Vector3{})) - at;
-        if (std::isfinite(d.z) && lengthXY(d) < 0.9f && d.z > 0.12f && d.z < 1.3f) return d.z;
+    for (const int bone : {kBoneHead, 31086}) {
+        Vec3 head;
+        if (!bonePos(ped, bone, head)) continue;
+        const Vec3 d = head - at;
+        // Crouched the head is hardly above the middle. Further to the side than that somebody lies.
+        if (lengthXY(d) < 0.65f && d.z > -0.4f && d.z < 1.3f) return d.z;
     }
-    return -1.f;
+    return kNoHead;
 }
 
 // No call of the game tells whether somebody crouches: the head does.
 bool CrouchWatch::sample(float head, bool onFeet) {
-    if (head < 0.f || !onFeet) {
+    if (!headKnown(head) || !onFeet) {
         streak = 0;
         if (!onFeet) low = false;
         return low;
@@ -687,7 +681,7 @@ bool LocalReader::read(uint32_t now, PedState& ped, VehicleState& veh, bool& has
     if (coverPed_ != me) cover_ = {}, crouch_ = {};
     coverPed_ = me;
     {
-        const float head = inVehicle ? -1.f : headHeight(me);
+        const float head = inVehicle ? kNoHead : headHeight(me);
         const bool was = crouch_.low;
         const bool low = crouch_.sample(head, ground(ped.move));
         if (low != was && crouchLogs_ < 24) {
@@ -696,7 +690,7 @@ bool LocalReader::read(uint32_t now, PedState& ped, VehicleState& veh, bool& has
             std::snprintf(b, sizeof(b), "LuzLink: you %s: head %.2f m, standing %.2f m", low ? "crouch" : "stand up", head, crouch_.tall);
             shareLog(b);
         }
-        if (!inVehicle && head < 0.f && ground(ped.move) && !headless_) {
+        if (!inVehicle && !headKnown(head) && ground(ped.move) && !headless_) {
             headless_ = true;
             shareLog("LuzLink: the head's height cannot be read, crouching is not told");
         }
@@ -1143,10 +1137,10 @@ void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mod
                 crouchTold_ = false;
                 if (nativeExists(0x19790927DA74AB5Dull)) TASK::TASK_SET_CROUCH_MOVEMENT(ped_, 1, TRUE);
             }
-            const bool lowNow = head > 0.f && head < figureTall_ * 0.84f;
+            const bool lowNow = headKnown(head) && head < figureTall_ * 0.84f;
             if (!crouchTold_ && timeDiff(t, crouchAt_) >= 1200) {
                 crouchTold_ = true;
-                if (!lowNow) ++crouchFails_;
+                if (!lowNow && headKnown(head)) ++crouchFails_;
                 if (crouchLogs_ < 16) {
                     ++crouchLogs_;
                     char b[144];
@@ -1156,7 +1150,7 @@ void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mod
                 }
             }
             // The crouched walk does not take: at least duck while standing still.
-            if (!lowNow && crouchTold_ && crouchFails_ > 0 && !aiming_ && s.move == Move::Still &&
+            if (!lowNow && headKnown(head) && crouchTold_ && crouchFails_ > 0 && !aiming_ && s.move == Move::Still &&
                 (!lastOrder_ || timeDiff(t, lastOrder_) >= 400)) {
                 lastOrder_ = t ? t : 1u;
                 TASK::TASK_DUCK(ped_, 450);

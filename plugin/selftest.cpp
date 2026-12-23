@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -27,11 +28,15 @@ namespace {
 constexpr uint64_t kSultan = 0x17E47FD641C94862ull;
 constexpr uint64_t kApple = 0x69E30E7FA7364863ull;
 constexpr uint32_t kAppleHold = 0x7DACC751u, kAppleBite = 0xC50B23F7u;  // seen in a real session
-constexpr int kRightHand = 57005, kHead = 31086;
 
 bool there(Entity e) { return e.valid() && ENTITY::DOES_ENTITY_EXIST(e); }
 Vec3 at(Entity e) { return game::fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE)); }
-Vec3 bone(Entity e, int b) { return game::fromGame(PED::GET_PED_BONE_COORDS(e, b, Vector3{})); }
+float handToHead(Entity e) {
+    Vec3 hand, head;
+    if (!game::bonePos(e, game::kBoneHead, head)) return -1.f;
+    if (!game::bonePos(e, game::kBoneRightHand, hand) && !game::bonePos(e, game::kBoneRightGrip, hand)) return -1.f;
+    return length(hand - head);
+}
 
 enum class Verdict { Running, Pass, Fail, Skip };
 
@@ -185,9 +190,10 @@ struct SelfTest::Impl {
     // What the tests share.
     Vec3 spot{};
     float heading = 0.f;
-    float tall = 0.f, low = 9.f;
+    float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
-    int samples = 0, lowSamples = 0, step = 0;
+    int samples = 0, lowSamples = 0, unknown = 0, step = 0;
+    std::string trace;
     uint32_t stepAt = 0;
     Entity car{};
     NetId carId = 0;
@@ -265,7 +271,7 @@ struct SelfTest::Impl {
         auto crouch = [this](Ghost& g, uint32_t t, bool walking, std::string& note) {
             const Entity f = figure(g);
             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
-            if (tall <= 0.f) return note = "the head's height cannot be read", Verdict::Skip;
+            if (!game::headKnown(tall)) return note = "the head's height cannot be read", Verdict::Skip;
             stand();
             other->ped.move = Move::Duck;
             if (walking) {
@@ -277,14 +283,15 @@ struct SelfTest::Impl {
             if (t > 2500 && t < 7000) {
                 const float h = game::headHeight(f);
                 ++samples;
-                low = std::min(low, h);
-                if (h > 0.f && h < tall * 0.86f) ++lowSamples;
+                if (game::headKnown(h)) low = std::min(low, h);
+                else ++unknown;
+                if (game::headKnown(h) && h < tall * 0.86f) ++lowSamples;
             }
             if (t < 7000) return Verdict::Running;
             if (t < 7100) stand();
             if (t < 9500) return stand(), Verdict::Running;
             const float after = game::headHeight(f);
-            note = say("low in %d of %d looks, lowest %.2f m (standing %.2f), up again %.2f m, %.2f m off", lowSamples, samples, low, tall,
+            note = say("low in %d of %d looks (%d unreadable), lowest %.2f m (standing %.2f), up again %.2f m, %.2f m off", lowSamples, samples, unknown, low, tall,
                        after, lengthXY(at(f) - spot));
             return samples && lowSamples * 10 >= samples * 6 && after > tall * 0.9f ? Verdict::Pass : Verdict::Fail;
         };
@@ -302,7 +309,7 @@ struct SelfTest::Impl {
                                  restHand = game::headHeight(me);
                                  TASK::TASK_SET_CROUCH_MOVEMENT(me, 1, TRUE);
                              }
-                             low = std::min(low, game::headHeight(me));
+                             if (const float h = game::headHeight(me); game::headKnown(h)) low = std::min(low, h);
                              if (t < 4500) return Verdict::Running;
                              TASK::TASK_SET_CROUCH_MOVEMENT(me, 0, FALSE);
                              if (t < 6500) return Verdict::Running;
@@ -322,7 +329,8 @@ struct SelfTest::Impl {
                                  other->pose.propModel = kApple;
                                  other->pose.propSlot = 1;
                              }
-                             const float d = length(bone(f, kRightHand) - bone(f, kHead));
+                             const float d = handToHead(f);
+                             if (d < 0.f) return note = "the bones cannot be read", Verdict::Skip;
                              if (t > 3000 && t < 5500) restHand = std::min(restHand, d);
                              if (bite) biteHand = std::min(biteHand, d);
                              if (t < 12500) return Verdict::Running;
@@ -387,11 +395,21 @@ struct SelfTest::Impl {
             }
             if (step == 1 && timeDiff(now, stepAt) > 800) {
                 step = 2;
-                TASK::TASK_ENTER_VEHICLE(me, car, 10000, -1, 1.f, 1);  // the driver's door, as the game does with stars
+                // With stars the game goes for the wheel and drags people out (8): so does this. Otherwise the free seat.
+                TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
+                TASK::TASK_ENTER_VEHICLE(me, car, 10000, wanted ? -1 : 0, 2.f, wanted ? 9 : 1);
             }
             const Entity driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1);
             if (step >= 2 && driver != f) ++samples;
             const int seat = game::seatOf(me, car);
+            {
+                char b[96];
+                const bool getting = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) != FALSE;
+                std::snprintf(b, sizeof(b), "[%s%s seat %d, %.0f m]", getting ? "getting in" : "not getting in",
+                              PED::IS_PED_JACKING(me) ? ", dragging" : "", seat, length(at(me) - at(car)));
+                if (trace.size() < 170 && (trace.size() < std::strlen(b) || trace.compare(trace.size() - std::strlen(b), std::string::npos, b) != 0))
+                    trace += b;
+            }
             if (step == 2 && seat >= 0) step = 3, stepAt = now;
             if (step == 3 && timeDiff(now, stepAt) > 3000) {
                 if (wanted) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
@@ -400,7 +418,7 @@ struct SelfTest::Impl {
             }
             if (t > 14000) {
                 if (wanted) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
-                note = say("you in seat %d, partner at the wheel: %d, out of it in %d looks", seat, driver == f ? 1 : 0, samples);
+                note = say("you in seat %d, partner at the wheel: %d, out of it in %d looks %s", seat, driver == f ? 1 : 0, samples, trace.c_str());
                 return Verdict::Fail;
             }
             return Verdict::Running;
@@ -410,7 +428,13 @@ struct SelfTest::Impl {
         tests.push_back({"door: every move of your door is told while the car reports", 16000,
                          [this](Ghost&, uint32_t now, uint32_t t, std::string& note) {
                              const Entity me = game::activeLocalPed();
-                             if (!carId || game::seatOf(me, car) < 0) return note = "not in the car", Verdict::Skip;
+                             if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                             if (game::seatOf(me, car) < 0) {
+                                 if (t > 1500) return note = "not in the car", Verdict::Skip;
+                                 ride();
+                                 PED::SET_PED_INTO_VEHICLE(me, car, 0);
+                                 return Verdict::Running;
+                             }
                              ride();
                              other->details = true;
                              if (t < 2000) return other->doorNews = 0, Verdict::Running;
@@ -504,7 +528,8 @@ struct SelfTest::Impl {
         if (!begun) {
             begun = true;
             startedAt = now;
-            step = samples = lowSamples = 0;
+            step = samples = lowSamples = unknown = 0;
+            trace.clear();
             stepAt = 0;
             low = restHand = biteHand = 9.f;
             write("begin %s", test.name);

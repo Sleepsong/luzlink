@@ -3087,6 +3087,10 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                  // The dead go to whoever carries them; they are only given when asked for.
                  (kind == Thing::Ped && cfg_.pedHandoff && !(f.pedFlags & kPedFlagInVehicle) &&
                   (!isCopPed || (f.pedFlags & kPedFlagDead))));
+            // The partner's figure at the wheel does not keep the car from the partner: it is the one who asks for it.
+            if (kind == Thing::Vehicle && (f.seats & 1u) && exists(puppet) &&
+                VEHICLE::GET_PED_IN_VEHICLE_SEAT(b.ref, -1) == puppet)
+                f.seats &= static_cast<uint16_t>(~1u);
             sync_.update(id, f, canTransfer);
             continue;
         }

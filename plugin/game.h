@@ -120,7 +120,21 @@ bool standsOn(Entity ped, Entity v);
 // The seat PED sits in, -1 the driver's, -2 none. Asked of the car, seat by seat: the check that used to stand before
 // GET_SEAT_PED_IS_USING said no for everybody, and whoever has no known seat counts as the driver.
 int seatOf(Entity ped, Entity car);
-float headHeight(Entity ped);  // the head above the middle of the body, -1 when it cannot be told
+constexpr uint32_t boneHash(const char* name) {
+    uint32_t h = 0;
+    for (; *name; ++name) h += static_cast<uint8_t>(*name), h += h << 10, h ^= h >> 6;
+    h += h << 3;
+    h ^= h >> 11;
+    return h + (h << 15);
+}
+// The head above the middle of the body (below 0 when bent far down), kNoHead when it cannot be told.
+inline constexpr float kNoHead = -9.f;
+inline bool headKnown(float h) { return h > -5.f; }
+float headHeight(Entity ped);
+// joaat of a bone's name: the bone numbers of the older games are not known here.
+inline constexpr int kBoneHead = static_cast<int>(boneHash("skel_head"));
+inline constexpr int kBoneRightHand = static_cast<int>(0xB35ABA83u), kBoneRightGrip = static_cast<int>(0x81D2D8BEu);
+bool bonePos(Entity ped, int bone, Vec3& out);  // false when there is no such bone: the game then answers with the body's middle
 bool applyVehicleModsBridge(Vehicle v, uint32_t presetHash, const std::vector<uint32_t>& items, uint8_t dirt);
 
 // The world (0.4.0): the host reads its time and weather, the guest takes them.

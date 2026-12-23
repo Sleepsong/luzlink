@@ -86,7 +86,8 @@ bool GestureReader::handsUp(uint32_t now, bool allowWhileLockon) {
         return true;
     }
     const bool freeAimBlocked = !allowWhileLockon && (PLAYER::IS_PLAYER_FREE_AIMING(activeLocalPlayerId()) != FALSE);
-    if (!PLAYER::IS_PLAYER_CONTROL_ON(activeLocalPlayerId()) || !PED::IS_PED_ON_FOOT(p) ||
+    if (!PED::IS_PED_ON_FOOT(p) ||  // IS_PLAYER_CONTROL_ON says no all the time (self-test 2026-12-22)
+       
         freeAimBlocked || PED::IS_PED_RAGDOLL(p) ||
         ENTITY::IS_ENTITY_IN_AIR(p) || PED::IS_PED_SWIMMING(p) || PED::IS_PED_CLIMBING(p) ||
         PED::IS_PED_USING_ANY_SCENARIO(p, FALSE) || PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(p, FALSE) ||
@@ -422,8 +423,8 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
             if (toMouth_) {
                 const float h = ENTITY::GET_ENTITY_HEADING(p);
                 const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
-                const Vec3 head = fromGame(PED::GET_PED_BONE_COORDS(p, 31086, Vector3{}));
-                const bool known = length(head - body) > 0.2f && length(head - body) < 1.3f;
+                Vec3 head;
+                const bool known = bonePos(p, kBoneHead, head) && length(head - body) < 1.3f;
                 const Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
                 PED::SET_PED_CAN_ARM_IK(p, TRUE);
                 PED::SET_IK_TARGET(p, a.propSlot == 2 ? 3 : 4, Entity{}, -1, toGame(mouth), 0, 250, 300);
