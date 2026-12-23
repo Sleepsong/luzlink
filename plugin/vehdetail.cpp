@@ -440,7 +440,10 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
             uint8_t mine = 0x30;
             if (e.ref == myCar) {
                 const int seat = seatOf(me, myCar);
-                if (seat >= -1 && seat < 3) mine |= static_cast<uint8_t>(1u << (seat + 1));
+                // Seats count front left, front right, rear left, rear right; doors front left, rear left, front right, rear
+                // right. The log showed the front passenger's door as 2.
+                constexpr uint8_t kDoorOfSeat[4] = {0, 2, 1, 3};
+                if (seat >= -1 && seat < 3) mine |= static_cast<uint8_t>(1u << kDoorOfSeat[seat + 1]);
             }
             sync_.observeRemoteDoors(e.id, open & mine, now, reports);
             for (const auto& r : reports) link.post(encodeEvent(r));

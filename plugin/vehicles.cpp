@@ -252,12 +252,14 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
         PED::GET_JACK_TARGET(me) == puppet) {
         const Entity in = PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
         TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
-        if (exists(in)) {
+        // Straight into the seat. Walking there was asked for anew in every frame, thirty times a second, so nobody ever got
+        // in, and in between the partner was pulled out after all.
+        if (exists(in) && length(fromGame(ENTITY::GET_ENTITY_COORDS(in, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE))) < 6.f) {
             const int seats = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(in), 0, static_cast<int>(kSeatMaxPassenger));
             for (int seat = 0; seat < seats; ++seat) {
                 if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(in, seat).valid()) continue;
-                TASK::TASK_ENTER_VEHICLE(me, in, 5000, seat, 2.0f, 1);
-                logLine("LuzLink: you were about to throw the partner out: passenger seat instead");
+                PED::SET_PED_INTO_VEHICLE(me, in, seat);
+                shareLog("LuzLink: you were about to throw the partner out: put into the passenger seat instead");
                 break;
             }
         }

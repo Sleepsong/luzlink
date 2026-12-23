@@ -177,6 +177,8 @@ bool WorldPropController::readDoorState(uint64_t doorId, float& outRatio, uint8_
     if (nativeExists(kGetDoorIsFlagSet) && lh::invoke<BOOL>(kGetDoorIsFlagSet, doorId, uint64_t{1}) != FALSE)
         flags |= kDoorFlagUnlocked;
 
+    // Broken in: it hangs open, though nobody asked it to.
+    if ((flags & kDoorFlagBroken) && std::fabs(ratio) < 0.5f && !closed) ratio = 1.f;
     outRatio = ratio;
     outFlags = flags;
     return true;
@@ -196,7 +198,9 @@ bool WorldPropController::applyDoorState(const DoorState& state) const {
         lh::invoke<void>(kRequestDoorFlags, state.doorId, TRUE, 1, 0, 0);
     }
 
-    const float ratio = std::clamp(state.openRatio, -1.f, 1.f);
+    float ratio = std::clamp(state.openRatio, -1.f, 1.f);
+    // Never shut a door the partner has broken in: this lock would hold on.
+    if ((state.flags & kDoorFlagBroken) && std::fabs(ratio) < 0.5f) ratio = 1.f;
     if ((state.flags & kDoorFlagForceClose) || std::fabs(ratio) < 0.02f) {
         if (nativeExists(kCloseDoor)) lh::invoke<void>(kCloseDoor, state.doorId, FALSE, 2);
         if (nativeExists(kSetDoorOpenRatio)) lh::invoke<void>(kSetDoorOpenRatio, state.doorId, 0.f, FALSE, 2);
@@ -204,11 +208,11 @@ bool WorldPropController::applyDoorState(const DoorState& state) const {
         lh::invoke<void>(kSetDoorOpenRatio, state.doorId, ratio, FALSE, 2);
     }
 
-    if (cfg_.probe) {
+    if (cfg_.probe || (appliedLogs_ < 60 && ++appliedLogs_)) {
         char line[160];
         std::snprintf(line, sizeof(line), "LuzLink: doors (S3.5): applied %016llX ratio=%.2f flags=0x%02X ep=%u",
                       static_cast<unsigned long long>(state.doorId), ratio, unsigned(state.flags), state.epoch);
-        logLine(line);
+        shareLog(line);
     }
     return true;
 }
@@ -298,7 +302,21 @@ void WorldPropController::tick(Link& link, SharedWorld& shared, uint32_t now, En
         // S3.5: collect door handles from player interaction (S2.4), aiming, damage & vehicle impact.
         if (cfg_.doorsEnabled) {
             if (gestureObject.valid()) watchEntityIfDoor(gestureObject, now);
-            if (PED::IS_PED_OPENING_DOOR(me)) watchEntityIfDoor(PED::_GET_PED_INTERACTION_ENTITY(me), now);
+            // Kicking a door in is not "opening" it for the game.
+            watchEntityIfDoor(PED::_GET_PED_INTERACTION_ENTITY(me), now);
+            // The door right in front, before anything happens to it.
+            if ((scans_++ & 1u) && !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+                const float a = ENTITY::GET_ENTITY_HEADING(me) * 0.01745329f;
+                const Vec3 to{here.x - std::sin(a) * 2.f, here.y + std::cos(a) * 2.f, here.z + 0.2f};
+                const int handle = SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(
+                    toGame(Vec3{here.x, here.y, here.z + 0.2f}), toGame(to), -1, me, 7);
+                alignas(16) int hit[4]{};
+                alignas(16) Vector3 at{}, normal{};
+                alignas(16) Entity what{};
+                SHAPETEST::GET_SHAPE_TEST_RESULT(handle, reinterpret_cast<uint64_t>(&hit[0]), reinterpret_cast<uint64_t>(&at),
+                                                 reinterpret_cast<uint64_t>(&normal), reinterpret_cast<uint64_t>(&what), TRUE);
+                if (hit[0] && what.valid()) watchEntityIfDoor(what, now);
+            }
             Entity aimTarget{};
             if (PLAYER::IS_PLAYER_FREE_AIMING(activeLocalPlayerId()) &&
                 PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(activeLocalPlayerId(),
@@ -315,7 +333,13 @@ void WorldPropController::tick(Link& link, SharedWorld& shared, uint32_t now, En
                 uint8_t flags = 0;
                 if (!readDoorState(doorId, ratio, flags)) continue;
                 if (wd.mission && host_) flags |= kDoorFlagMission;
-                sync_.onLocalDoorChange(doorId, wd.anchor, ratio, flags, now, cfg_);
+                if (sync_.onLocalDoorChange(doorId, wd.anchor, ratio, flags, now, cfg_) && doorLogs_ < 60) {
+                    ++doorLogs_;
+                    char line[160];
+                    std::snprintf(line, sizeof(line), "LuzLink: house door %016llX here: open %.2f, flags %02X, told the partner",
+                                  static_cast<unsigned long long>(doorId), ratio, unsigned(flags));
+                    shareLog(line);
+                }
             }
         }
 
