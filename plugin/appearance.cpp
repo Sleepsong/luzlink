@@ -152,9 +152,6 @@ void markDressing(bool on) {
     g_marked = on;
     WritePrivateProfileStringW(L"appearance", L"dressing", on ? L"1" : L"0", g_ini.c_str());
 }
-int g_stagedLogs = 0;
-constexpr uint64_t kStagedLoadMs = 10000;  // how long the clothes may take to load
-constexpr uint64_t kStagedHoldMs = 1500;   // how long the collection is kept after they are put on
 
 // Written before each step: after a crash the last line says which one it was.
 void outfitLog(const char* what, int col, uint64_t value) {
