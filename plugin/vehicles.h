@@ -68,6 +68,10 @@ private:
 
     Boarding redirected_;
     bool granted_ = false;
+    Entity seatCar_{};  // the partner drives it: this player goes into a passenger seat, now
+    uint32_t seatFrom_ = 0;
+    int seatTries_ = 0;
+    const char* seatWhy_ = "";
     NetId redirectVeh_ = 0;
     int8_t redirectSeat_ = kSeatNone;
     uint32_t lastRedirectAt_ = 0;

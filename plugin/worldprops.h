@@ -74,6 +74,12 @@ private:
     std::map<uint64_t, WatchedDoor> watchedDoors_;
     std::map<uint64_t, DoorState> deferredDoorApplies_;  // Waiting for door streaming/physics within 120 m
     std::map<NetId, Vec3> trackedOwnedPickups_;          // Detects owner local collection when entity vanishes
+    struct Opening {
+        uint32_t at = 0;
+        int tries = 0;
+    };
+    std::map<uint64_t, Opening> opening_;  // the partner's open doors, until they are open here
+    int openLogs_ = 0;
     uint32_t scans_ = 0;
     int doorLogs_ = 0;
     mutable int appliedLogs_ = 0;

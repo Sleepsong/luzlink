@@ -612,6 +612,44 @@ bool LocalReader::readVitals(uint32_t now, VitalsState& out) {
     return true;
 }
 
+// How far the head is above the middle of the body; -1 when it cannot be told.
+float headHeight(Entity ped) {
+    static const int kHead[2] = {static_cast<int>(0u), 31086};
+    static int named = 0;
+    if (!named) {
+        uint32_t h = 0;
+        for (const char* c = "skel_head"; *c; ++c) {
+            h += static_cast<uint8_t>(*c);
+            h += h << 10;
+            h ^= h >> 6;
+        }
+        h += h << 3;
+        h ^= h >> 11;
+        h += h << 15;
+        named = static_cast<int>(h);
+    }
+    const Vec3 at = fromGame(ENTITY::GET_ENTITY_COORDS(ped, FALSE));
+    for (const int bone : {named, kHead[1]}) {
+        const Vec3 d = fromGame(PED::GET_PED_BONE_COORDS(ped, bone, Vector3{})) - at;
+        if (std::isfinite(d.z) && lengthXY(d) < 0.9f && d.z > 0.12f && d.z < 1.3f) return d.z;
+    }
+    return -1.f;
+}
+
+// No call of the game tells whether somebody crouches: the head does.
+bool CrouchWatch::sample(float head, bool onFeet) {
+    if (head < 0.f || !onFeet) {
+        streak = 0;
+        if (!onFeet) low = false;
+        return low;
+    }
+    tall = std::max(tall - 0.0002f, std::min(head, 1.0f));
+    const bool now = head < tall * (low ? 0.84f : 0.76f);
+    streak = now == low ? 0 : streak + 1;
+    if (streak >= 3) low = now, streak = 0;
+    return low;
+}
+
 bool LocalReader::read(uint32_t now, PedState& ped, VehicleState& veh, bool& hasVeh) {
     hasVeh = false;
     const auto& lf = localFrame();
@@ -646,8 +684,24 @@ bool LocalReader::read(uint32_t now, PedState& ped, VehicleState& veh, bool& has
 
     const bool inVehicle = lf.valid ? lf.inVehicle : (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) != FALSE);
     ped.move = moveOf(me, inVehicle, &airStreak_, ped.vel.z);
-    if (coverPed_ != me) cover_ = {};
+    if (coverPed_ != me) cover_ = {}, crouch_ = {};
     coverPed_ = me;
+    {
+        const float head = inVehicle ? -1.f : headHeight(me);
+        const bool was = crouch_.low;
+        const bool low = crouch_.sample(head, ground(ped.move));
+        if (low != was && crouchLogs_ < 24) {
+            ++crouchLogs_;
+            char b[128];
+            std::snprintf(b, sizeof(b), "LuzLink: you %s: head %.2f m, standing %.2f m", low ? "crouch" : "stand up", head, crouch_.tall);
+            shareLog(b);
+        }
+        if (!inVehicle && head < 0.f && ground(ped.move) && !headless_) {
+            headless_ = true;
+            shareLog("LuzLink: the head's height cannot be read, crouching is not told");
+        }
+        if (low) ped.move = Move::Duck;
+    }
     if (holdCover) ped.move = cover_.sample(ped.move, ped.pos, ped.vel);
     ped.seat = kNoSeat;
     ped.vehicle = 0;
@@ -956,9 +1010,16 @@ Vec3 Puppet::position() const {
     return fromGame(ENTITY::GET_ENTITY_COORDS(seated_ && veh_.valid() ? veh_ : ped_, FALSE));
 }
 
-void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, Entity local,
+void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mode, Entity local,
                    const Animation& pose, const GestureReader& gestures, Entity sharedCar,
                    const Description* vehDesc, bool waitSharedCar) {
+    // Crouching is a way to hold oneself, not a way to move: it walks as before, only lower.
+    PedState s = told;
+    const bool lowWanted = told.move == Move::Duck && crouch_;
+    if (lowWanted) {
+        const float v = lengthXY(told.vel);
+        s.move = v < 0.25f ? Move::Still : v < 2.6f ? Move::Walk : Move::Run;
+    }
     if (!alive()) return;
     keepInvincible();
     if (sharedCar.valid() || s.move != Move::Vehicle || !veh) {
@@ -1069,8 +1130,39 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
     }
     stepAim(s);
 
-    if ((crouching_ && s.move != Move::Duck) || (leaning_ && s.move != Move::Cover) ||
-        mode != PuppetMode::Velocity || seated_ || aiming_) endPosture();
+    if ((crouching_ && !lowWanted) || (leaning_ && (s.move != Move::Cover || aiming_)) || mode != PuppetMode::Velocity || seated_)
+        endPosture();
+    if (mode == PuppetMode::Velocity && !borrowed_ && !seated_ && alive()) {
+        const uint32_t t = nowMs();
+        const float head = headHeight(ped_);
+        if (!crouching_ && head > 0.f && ground(s.move)) figureTall_ = std::max(figureTall_ - 0.0002f, std::min(head, 1.f));
+        if (lowWanted && !PED::IS_PED_RAGDOLL(ped_)) {
+            if (!crouching_) {
+                crouching_ = true;
+                crouchAt_ = t;
+                crouchTold_ = false;
+                if (nativeExists(0x19790927DA74AB5Dull)) TASK::TASK_SET_CROUCH_MOVEMENT(ped_, 1, TRUE);
+            }
+            const bool lowNow = head > 0.f && head < figureTall_ * 0.84f;
+            if (!crouchTold_ && timeDiff(t, crouchAt_) >= 1200) {
+                crouchTold_ = true;
+                if (!lowNow) ++crouchFails_;
+                if (crouchLogs_ < 16) {
+                    ++crouchLogs_;
+                    char b[144];
+                    std::snprintf(b, sizeof(b), "LuzLink: puppet: crouches with the partner: %s, head %.2f m, standing %.2f m",
+                                  lowNow ? "yes" : "no", head, figureTall_);
+                    shareLog(b);
+                }
+            }
+            // The crouched walk does not take: at least duck while standing still.
+            if (!lowNow && crouchTold_ && crouchFails_ > 0 && !aiming_ && s.move == Move::Still &&
+                (!lastOrder_ || timeDiff(t, lastOrder_) >= 400)) {
+                lastOrder_ = t ? t : 1u;
+                TASK::TASK_DUCK(ped_, 450);
+            }
+        }
+    }
     if (s.move != Move::Ragdoll) ragRequested_ = false, ragAt_ = 0, ragSince_ = 0;
     else if (!ragSince_) ragSince_ = nowMs() ? nowMs() : 1u;
     if (!ground(s.move) || aiming_ || borrowed_ || seated_ || mode != PuppetMode::Velocity)

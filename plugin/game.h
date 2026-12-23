@@ -131,6 +131,13 @@ ArmourZones readArmourZones(Entity ped);
 void applyArmourZones(Entity ped, const ArmourZones& zones);
 
 // The local player, once a frame.
+struct CrouchWatch {
+    float tall = 0.f;  // the head's height standing
+    bool low = false;
+    int streak = 0;
+    bool sample(float head, bool onFeet);
+};
+
 class LocalReader {
 public:
     // False while there is no player. HAS_VEHICLE tells whether VEH was filled (the player drives or rides).
@@ -146,6 +153,9 @@ public:
 
 private:
     CoverHold cover_{};
+    CrouchWatch crouch_{};
+    int crouchLogs_ = 0;
+    bool headless_ = false;
     Entity coverPed_{};
     uint16_t shots_ = 0;
     uint32_t loggedWeapon_ = 0xFFFFFFFF;
@@ -332,6 +342,10 @@ private:
     // S3.10 far-range parking & collision-wait freeze.
     PauseFreeze pausePed_, pauseCar_;
     bool crouch_ = false, cover_ = false, rag_ = false;
+    float figureTall_ = 0.f;
+    uint32_t crouchAt_ = 0;
+    bool crouchTold_ = false;
+    int crouchFails_ = 0, crouchLogs_ = 0;
     bool crouching_ = false, leaning_ = false, ragRequested_ = false;
     void endPosture();
     bool farParked_ = false;

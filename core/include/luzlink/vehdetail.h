@@ -236,7 +236,8 @@ public:
     // Processes an incoming Msg::VehicleDetail state for a remote-owned vehicle.
     // A door, bonnet or boot this player opened or shut on the partner's car. Only changes seen here count, not where
     // the copy differs from the owner's car: a copy whose door will not open must not shut the owner's.
-    void observeRemoteDoors(NetId netId, uint8_t openMask, uint32_t now, std::vector<VehicleDetailAction>& outReports);
+    void observeRemoteDoors(NetId netId, uint8_t openMask, uint32_t now, std::vector<VehicleDetailAction>& outReports,
+                            uint8_t mask = 0xFF);  // the doors this player may move
     uint8_t ownerDoors(NetId netId) const;  // open on the owner's car
     // The copy of a car was made (again): everything known about it, as if it came in now.
     bool reapply(NetId netId, uint32_t now, VehicleApplyCommand& outApply);
@@ -277,6 +278,10 @@ private:
         uint32_t touchedAtMs = 0;
         uint8_t doorsHere = 0;  // as last seen on this player's copy
         bool hasDoorsHere = false;
+        uint8_t doorEcho = 0;  // moved by the owner a moment ago: that this copy follows is no news
+        uint32_t doorEchoUntil = 0;
+        uint8_t doorMine = 0;  // moved by this player a moment ago: what the owner still says of them is old
+        uint32_t doorMineUntil = 0;
     };
 
     Track& getOrCreate(NetId id, uint32_t now);

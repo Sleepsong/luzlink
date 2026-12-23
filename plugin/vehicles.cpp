@@ -247,21 +247,45 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     // 2. S4.2 Auto-Passenger Redirect when pressing Enter on a shared vehicle whose driver seat (-1) is occupied.
     const bool enteringNow = cfg_.passengerRedirect && !suspended && validMe && !myCar.valid() &&
         PED::IS_PED_GETTING_INTO_A_VEHICLE(me) != FALSE;
-    // Never throw the partner out of the car, whatever got the game to try (a second press while police shoot, say).
-    if (cfg_.passengerRedirect && validMe && !myCar.valid() && exists(puppet) && PED::IS_PED_JACKING(me) != FALSE &&
-        PED::GET_JACK_TARGET(me) == puppet) {
-        const Entity in = PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
-        TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
-        // Straight into the seat. Walking there was asked for anew in every frame, thirty times a second, so nobody ever got
-        // in, and in between the partner was pulled out after all.
-        if (exists(in) && length(fromGame(ENTITY::GET_ENTITY_COORDS(in, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE))) < 6.f) {
-            const int seats = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(in), 0, static_cast<int>(kSeatMaxPassenger));
+    // Never throw the partner out of the car. With stars the game goes for the wheel by itself, and once it drags somebody
+    // out it is too late: so into a passenger seat as soon as it reaches for the driver's door, and again until it is so.
+    const bool partnerDrives = cfg_.passengerRedirect && exists(puppet) && validMe && !myCar.valid();
+    if (partnerDrives && !seatCar_.valid()) {
+        const bool jacking = PED::IS_PED_JACKING(me) != FALSE && PED::GET_JACK_TARGET(me) == puppet;
+        const Entity toward = enteringNow ? PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE) : Entity{};
+        const bool wheel = exists(toward) && VEHICLE::GET_PED_IN_VEHICLE_SEAT(toward, kSeatDriver) == puppet &&
+                           ecs::canUsePedIntelligence(me) && PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) == kSeatDriver &&
+                           PLAYER::GET_PLAYER_WANTED_LEVEL(me) > 0;
+        if (jacking || wheel) {
+            seatCar_ = wheel ? toward : PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
+            seatFrom_ = now ? now : 1u;
+            seatTries_ = 0;
+            seatWhy_ = jacking ? "already dragging" : "reaching for the wheel";
+        }
+    }
+    if (seatCar_.valid()) {
+        const bool in = myCar.valid() && myCar == seatCar_;
+        const bool gone = !exists(seatCar_) || !validMe || !exists(puppet) ||
+                          length(fromGame(ENTITY::GET_ENTITY_COORDS(seatCar_, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE))) > 7.f;
+        if (!in && !gone && timeDiff(now, seatFrom_) < 2500) {
+            ++seatTries_;
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+            const int seats = std::clamp(VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(seatCar_), 0, static_cast<int>(kSeatMaxPassenger));
             for (int seat = 0; seat < seats; ++seat) {
-                if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(in, seat).valid()) continue;
-                PED::SET_PED_INTO_VEHICLE(me, in, seat);
-                shareLog("LuzLink: you were about to throw the partner out: put into the passenger seat instead");
+                if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(seatCar_, seat).valid()) continue;
+                PED::SET_PED_INTO_VEHICLE(me, seatCar_, seat);
                 break;
             }
+            if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(seatCar_, kSeatDriver) != puppet) {
+                TASK::CLEAR_PED_TASKS_IMMEDIATELY(puppet, FALSE, FALSE);
+                PED::SET_PED_INTO_VEHICLE(puppet, seatCar_, kSeatDriver);
+            }
+        } else {
+            char line[176];
+            std::snprintf(line, sizeof(line), "LuzLink: the partner stays at the wheel (%s): you %s after %d tries, seat %d", seatWhy_,
+                          in ? "are in" : gone ? "are too far away" : "did not get in", seatTries_, in ? int(localSeat) : -2);
+            shareLog(line);
+            seatCar_ = {};
         }
     }
     if (enteringNow) {
@@ -281,7 +305,7 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
             const Entity driverPed = VEHICLE::GET_PED_IN_VEHICLE_SEAT(entering, kSeatDriver);
             const bool driverBusy = (driverPed.valid() && driverPed != me) || isDriverOccupied(occMask);
 
-            if (tryingSeat == kSeatDriver && driverBusy &&
+            if (!seatCar_.valid() && tryingSeat == kSeatDriver && driverBusy &&
                 (redirectVeh_ != vid || now - lastRedirectAt_ >= 500)) {
                 const int8_t maxPass = meta.maxPassengers;
                 int8_t chosen = kSeatNone;

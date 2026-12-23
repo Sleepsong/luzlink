@@ -445,7 +445,7 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
                 constexpr uint8_t kDoorOfSeat[4] = {0, 2, 1, 3};
                 if (seat >= -1 && seat < 3) mine |= static_cast<uint8_t>(1u << kDoorOfSeat[seat + 1]);
             }
-            sync_.observeRemoteDoors(e.id, open & mine, now, reports);
+            sync_.observeRemoteDoors(e.id, open, now, reports, mine);
             for (const auto& r : reports) link.post(encodeEvent(r));
             // Open on the partner's car, still shut here: push it open.
             const uint8_t want = static_cast<uint8_t>(sync_.ownerDoors(e.id) & ~open & 0x30);

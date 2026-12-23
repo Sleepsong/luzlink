@@ -25,6 +25,24 @@ constexpr uint64_t kRequestDoorFlags = 0x395269F19E3F424Eull;
 constexpr uint64_t kSetDoorLockState = 0x1DE879FD25AF2169ull;
 constexpr uint64_t kSetDoorOpenRatio = 0xD86113579EC79365ull;
 constexpr uint64_t kCloseDoor = 0xA1F27C0D57E673AAull;
+constexpr uint64_t kIsDoorOpen = 0x53E6C6D4AD58F0D5ull;  // (doorId, how far): where it is, not where it was told to go
+constexpr uint64_t kIsDoorBarred = 0x6412EED4713A26E5ull, kIsDoorBreachable = 0xFB6559CAAF4BB56Bull;
+constexpr float kOpenEnough = 0.25f;
+
+bool standsOpen(uint64_t doorId) {
+    return nativeExists(kIsDoorOpen) && lh::invoke<BOOL>(kIsDoorOpen, doorId, kOpenEnough) != FALSE;
+}
+
+// For the log: open, closed, broken, unlocked, barred, breachable.
+std::string doorFacts(uint64_t id) {
+    auto is = [&](uint64_t native) { return nativeExists(native) && lh::invoke<BOOL>(native, id) != FALSE ? 1 : 0; };
+    char b[112];
+    std::snprintf(b, sizeof(b), "stands open %d, closed %d, broken %d, unlocked %d, barred %d, breachable %d", standsOpen(id) ? 1 : 0,
+                  is(kIsDoorClosed), is(kIsDoorBroken),
+                  nativeExists(kGetDoorIsFlagSet) && lh::invoke<BOOL>(kGetDoorIsFlagSet, id, uint64_t{1}) != FALSE ? 1 : 0,
+                  is(kIsDoorBarred), is(kIsDoorBreachable));
+    return b;
+}
 
 // Verified GTA VI 1.0.2.1 object/pickup/weapon native IDs (docs/research/welt-props.md).
 constexpr uint64_t kHasObjectBeenBroken = 0xB633BC1D754048F3ull;
@@ -177,8 +195,8 @@ bool WorldPropController::readDoorState(uint64_t doorId, float& outRatio, uint8_
     if (nativeExists(kGetDoorIsFlagSet) && lh::invoke<BOOL>(kGetDoorIsFlagSet, doorId, uint64_t{1}) != FALSE)
         flags |= kDoorFlagUnlocked;
 
-    // Broken in: it hangs open, though nobody asked it to.
-    if ((flags & kDoorFlagBroken) && std::fabs(ratio) < 0.5f && !closed) ratio = 1.f;
+    // Kicked or pushed in it stands open, though nobody told it to.
+    if (std::fabs(ratio) < kOpenEnough && !closed && standsOpen(doorId)) ratio = 0.9f;
     outRatio = ratio;
     outFlags = flags;
     return true;
@@ -193,7 +211,9 @@ bool WorldPropController::applyDoorState(const DoorState& state) const {
 
     if ((state.flags & kDoorFlagLocked) && nativeExists(kSetDoorLockState)) {
         lh::invoke<void>(kSetDoorLockState, state.doorId, 1);
-    } else if ((state.flags & (kDoorFlagUnlocked | kDoorFlagBroken)) && nativeExists(kRequestDoorFlags)) {
+    } else if (((state.flags & (kDoorFlagUnlocked | kDoorFlagBroken)) || std::fabs(state.openRatio) > 0.1f) &&
+               nativeExists(kRequestDoorFlags)) {
+        // Open there: then it is no longer locked here either.
         // Verified persistent unlock sequence (VISE world-doors-1.0.2.1.md / research/welt-props.md).
         lh::invoke<void>(kRequestDoorFlags, state.doorId, TRUE, 1, 0, 0);
     }
@@ -335,9 +355,9 @@ void WorldPropController::tick(Link& link, SharedWorld& shared, uint32_t now, En
                 if (wd.mission && host_) flags |= kDoorFlagMission;
                 if (sync_.onLocalDoorChange(doorId, wd.anchor, ratio, flags, now, cfg_) && doorLogs_ < 60) {
                     ++doorLogs_;
-                    char line[160];
-                    std::snprintf(line, sizeof(line), "LuzLink: house door %016llX here: open %.2f, flags %02X, told the partner",
-                                  static_cast<unsigned long long>(doorId), ratio, unsigned(flags));
+                    char line[232];
+                    std::snprintf(line, sizeof(line), "LuzLink: house door %016llX here: open %.2f, flags %02X, told the partner; %s",
+                                  static_cast<unsigned long long>(doorId), ratio, unsigned(flags), doorFacts(doorId).c_str());
                     shareLog(line);
                 }
             }
@@ -403,6 +423,8 @@ void WorldPropController::tick(Link& link, SharedWorld& shared, uint32_t now, En
             if (deferredDoorApplies_.size() < kMaxWorldDoors) deferredDoorApplies_[cmd.state.doorId] = cmd.state;
         } else {
             deferredDoorApplies_.erase(cmd.state.doorId);
+            if (std::fabs(cmd.state.openRatio) > 0.1f || (cmd.state.flags & kDoorFlagBroken)) opening_[cmd.state.doorId] = {now, 0};
+            else opening_.erase(cmd.state.doorId);
             // Keep locally watched so subsequent local changes propagate back cleanly.
             WatchedDoor wd;
             wd.doorId = cmd.state.doorId;
@@ -412,6 +434,33 @@ void WorldPropController::tick(Link& link, SharedWorld& shared, uint32_t now, En
             if (watchedDoors_.size() < kMaxWorldDoors || watchedDoors_.count(cmd.state.doorId))
                 watchedDoors_[cmd.state.doorId] = wd;
         }
+    }
+
+    // Did it open? A locked one may stay shut whatever it is told: again, with more force each time.
+    for (auto it = opening_.begin(); it != opening_.end();) {
+        auto& [id, o] = *it;
+        if (timeDiff(now, o.at) < 700) {
+            ++it;
+            continue;
+        }
+        const bool open = standsOpen(id);
+        if (open || o.tries >= 4) {
+            if (openLogs_ < 30) {
+                ++openLogs_;
+                char line[232];
+                std::snprintf(line, sizeof(line), "LuzLink: house door %016llX of the partner: %s after %d more tries; %s",
+                              static_cast<unsigned long long>(id), open ? "open" : "STAYS SHUT", o.tries, doorFacts(id).c_str());
+                shareLog(line);
+            }
+            it = opening_.erase(it);
+            continue;
+        }
+        o.at = now;
+        ++o.tries;
+        if (nativeExists(kRequestDoorFlags)) lh::invoke<void>(kRequestDoorFlags, id, TRUE, 1, 0, 0);
+        if (o.tries >= 2 && nativeExists(kSetDoorLockState)) lh::invoke<void>(kSetDoorLockState, id, 0);
+        if (nativeExists(kSetDoorOpenRatio)) lh::invoke<void>(kSetDoorOpenRatio, id, o.tries >= 3 ? -1.f : 1.f, TRUE, 2);
+        ++it;
     }
 
     // Retry deferred door applies lazily (1 Hz) once the player approaches within 120 m.

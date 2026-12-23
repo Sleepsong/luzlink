@@ -503,15 +503,19 @@ uint8_t VehicleDetailSync::ownerDoors(NetId netId) const {
 }
 
 void VehicleDetailSync::observeRemoteDoors(NetId netId, uint8_t openMask, uint32_t now,
-                                           std::vector<VehicleDetailAction>& outReports) {
+                                           std::vector<VehicleDetailAction>& outReports, uint8_t mask) {
     if (!cfg_.lightsAndHorn) return;
     Track& tr = getOrCreate(netId, now);
     const uint8_t before = tr.doorsHere;
     const bool known = tr.hasDoorsHere;
     tr.doorsHere = openMask;
     tr.hasDoorsHere = true;
-    if (!known || inEchoWindow(tr, now)) return;
-    const uint8_t changed = static_cast<uint8_t>((before ^ openMask) & (openMask ^ tr.applied.doorOpenMask));
+    if (!known) return;
+    // Only the doors the owner has just moved are left out, and only for a moment. All of them used to be, after every word
+    // from the owner. In a car that drives those come all the time, and a door opened meanwhile was never told.
+    if (tr.doorEcho && timeDiff(now, tr.doorEchoUntil) >= 0) tr.doorEcho = 0;
+    const uint8_t changed =
+        static_cast<uint8_t>((before ^ openMask) & (openMask ^ tr.applied.doorOpenMask) & mask & ~tr.doorEcho);
     for (uint8_t i = 0; i < 8; ++i) {
         const uint8_t bit = static_cast<uint8_t>(1u << i);
         if (!(changed & bit)) continue;
@@ -526,6 +530,9 @@ void VehicleDetailSync::observeRemoteDoors(NetId netId, uint8_t openMask, uint32
         stats_.actionsSent++;
         if (open) tr.applied.doorOpenMask |= bit;
         else tr.applied.doorOpenMask &= static_cast<uint8_t>(~bit);
+        if (tr.doorMine && timeDiff(now, tr.doorMineUntil) >= 0) tr.doorMine = 0;
+        tr.doorMine |= bit;
+        tr.doorMineUntil = now + 1500u;
     }
 }
 
@@ -555,6 +562,12 @@ bool VehicleDetailSync::onRemoteDetail(const VehicleDetailState& raw, bool isLoc
 
     const bool first = !tr.hasApplied;
     const VehicleDetailState prev = tr.applied;
+    if (tr.doorMine && timeDiff(now, tr.doorMineUntil) >= 0) tr.doorMine = 0;
+    s.doorOpenMask = static_cast<uint8_t>((s.doorOpenMask & ~tr.doorMine) | (prev.doorOpenMask & tr.doorMine));
+    if (const uint8_t moved = first ? s.doorOpenMask : static_cast<uint8_t>(s.doorOpenMask ^ prev.doorOpenMask)) {
+        tr.doorEcho |= moved;
+        tr.doorEchoUntil = now + 900u;
+    }
     tr.applied = s;
     tr.hasApplied = true;
     tr.echoUntilMs = now + cfg_.echoSuppressMs;
@@ -711,6 +724,14 @@ bool VehicleDetailSync::onRemoteAction(const VehicleDetailAction& ev, bool isLoc
         }
         const uint8_t bit = static_cast<uint8_t>(1u << ev.index);
         const bool open = (ev.flags & kVehDetailActActive) != 0;
+        if (!isLocalOwner && ((targetState.doorOpenMask & bit) != 0) != open) {
+            if ((tr.doorMine & bit) && timeDiff(now, tr.doorMineUntil) < 0) {
+                outApply.valid = false;
+                return false;
+            }
+            tr.doorEcho |= bit;
+            tr.doorEchoUntil = now + 900u;
+        }
         if (open) {
             targetState.doorOpenMask |= bit;
             outApply.openDoorMask = bit;
