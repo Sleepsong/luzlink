@@ -65,7 +65,7 @@ struct PedState {
     Move move = Move::Still;
     uint8_t health = 100;      // percent of maximum
     uint8_t seat = kNoSeat;    // vehicle seat, kNoSeat on foot
-    uint16_t vehicle = 0;      // LuzLink's id of that vehicle, 0 on foot
+    uint16_t vehicle = 0;      // LuzLink's id of that vehicle, 0 on foot. On foot with id and seat: getting into it
     uint64_t model = 0;        // 64-bit model key
     // S1.8: the model goes only when it changed and once a second (8 bytes of 38). Without it, MODEL is 0 here
     // and the receiver keeps the one it knows.

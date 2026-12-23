@@ -435,10 +435,11 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
             seen->second = open;
             if (e.mine) continue;
             std::vector<VehicleDetailAction> reports;
-            sync_.observeRemoteDoors(e.id, open, now, reports);
+            // Bonnet and boot only: the side doors open by themselves when somebody gets in, on both sides.
+            sync_.observeRemoteDoors(e.id, open & 0x30u, now, reports);
             for (const auto& r : reports) link.post(encodeEvent(r));
             // Open on the partner's car, still shut here: push it open.
-            const uint8_t want = static_cast<uint8_t>(sync_.ownerDoors(e.id) & ~open);
+            const uint8_t want = static_cast<uint8_t>(sync_.ownerDoors(e.id) & ~open & 0x30);
             if (want && reports.empty() && nativeExists(kSetVehDoorControl) &&
                 (!nextDoorPush_ || timeDiff(now, nextDoorPush_) >= 0)) {
                 nextDoorPush_ = now + 1000u;

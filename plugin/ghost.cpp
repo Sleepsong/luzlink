@@ -3281,6 +3281,17 @@ void Ghost::sendLocal(uint32_t now) {
             encode(veh, w);
             link_.send(w.bytes(), priorityOf(Channel::Vehicle), 2);
         }
+        if (!hasVeh && ped.move != Move::Vehicle && lf.meValid && game::ecs::canUsePedIntelligence(lf.me) &&
+            PED::IS_PED_GETTING_INTO_A_VEHICLE(lf.me)) {
+            // Told from the first step to the door on: said only once seated, the partner never saw the door open.
+            const Entity into = PED::GET_VEHICLE_PED_IS_ENTERING(lf.me, FALSE);
+            const NetId intoId = into.valid() ? shared_.idOf(into) : 0;
+            const int seat = PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(lf.me);
+            if (intoId && seat >= kSeatDriver && seat <= kSeatMaxPassenger) {
+                ped.vehicle = intoId;
+                ped.seat = static_cast<uint8_t>(seat + 1);
+            }
+        }
         if (link_.state() == Link::State::Connected &&
             (!motionEdge(sentMove_, ped.move) || hasVeh || link_.post(encodeEvent(MotionEvent{ped}))))
             sentMove_ = ped.move;
@@ -3638,6 +3649,9 @@ void Ghost::draw(uint32_t now) {
         (source_ == Source::Net && ped.sharedVehicle && hasVeh && ped.vehicle != 0)
             ? shared_.findDescription(ped.vehicle)
             : nullptr;
+    const bool gettingIn = source_ == Source::Net && !ped.sharedVehicle && ped.move != Move::Vehicle && ped.vehicle != 0 &&
+                           ped.seat != kNoSeat;
+    puppet_.gettingInto(gettingIn ? shared_.entityOf(ped.vehicle) : Entity{}, static_cast<int>(ped.seat) - 1);
     puppet_.apply(ped, hasVeh ? &veh : nullptr, mode_, localPed, pose, gestures_, sharedCar, vehDesc,
                   source_ == Source::Net && ped.sharedVehicle);
     if (puppet_.alive() && !(source_ == Source::Net && status_.peerPaused)) {

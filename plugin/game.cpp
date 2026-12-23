@@ -1056,7 +1056,16 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
                 }
                 return;
             }
-            const bool natural = sharedCar_ && !borrowed_ && !keep_ && !seated_ && seat >= 0;
+            // On its way in already, with the partner: let it open the door and sit down, unless the car drives off.
+            if (enterCar_.valid() && enterCar_ == veh_ && enterSeat_ == seat && !seated_ && occupant != ped_ &&
+                timeDiff(nowMs(), enterAt_) < 6000 && ENTITY::GET_ENTITY_SPEED(veh_) < 3.f) {
+                lastVelZ_ = veh->vel.z;
+                lastTarget_ = veh->pos;
+                haveTarget_ = true;
+                return;
+            }
+            const bool natural =
+                sharedCar_ && !borrowed_ && !keep_ && !seated_ && seat >= 0 && !enterCar_.valid();
             const Vec3 carAt = veh_.valid() ? fromGame(ENTITY::GET_ENTITY_COORDS(veh_, FALSE)) : veh->pos;
             const float carSpeed = natural ? ENTITY::GET_ENTITY_SPEED(veh_) : 0.f;
             const float boardDist = length(at - carAt);
@@ -1154,6 +1163,7 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
             }
             warpFails_ = 0;
             seatBlockedAt_ = 0;
+            enterCar_ = {};
             seated_ = true;
             seatedSeat_ = usedSeat;
         }
@@ -1184,6 +1194,35 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
         seated_ = false;
         seatedSeat_ = -2;
         leaving_ = 0;
+    }
+
+    if (doorCar_.valid() && doorSeat_ >= kSeatDriver && !borrowed_ && !keep_ && !aiming_ &&
+        ENTITY::DOES_ENTITY_EXIST(doorCar_)) {
+        const uint32_t now = nowMs();
+        enterSeen_ = now ? now : 1u;
+        const Entity there = VEHICLE::GET_PED_IN_VEHICLE_SEAT(doorCar_, doorSeat_);
+        const float away = length(at - fromGame(ENTITY::GET_ENTITY_COORDS(doorCar_, FALSE)));
+        if ((enterCar_ != doorCar_ || enterSeat_ != doorSeat_) && away < 10.f && there != local) {
+            poses_.stop(ped_);
+            TASK::CLEAR_PED_TASKS(ped_, FALSE, FALSE);
+            TASK::TASK_ENTER_VEHICLE(ped_, doorCar_, 7000, doorSeat_, 2.f, 1);
+            enterCar_ = doorCar_;
+            enterSeat_ = doorSeat_;
+            enterAt_ = now;
+            lastOrder_ = 0;
+        }
+        if (enterCar_ == doorCar_ && timeDiff(now, enterAt_) < 7000) {
+            lastMove_ = s.move;
+            lastTarget_ = at;
+            haveTarget_ = true;
+            return;
+        }
+    } else if (enterCar_.valid() && timeDiff(nowMs(), enterSeen_) >= 400) {
+        // The partner thought better of it.
+        TASK::CLEAR_PED_TASKS(ped_, FALSE, FALSE);
+        enterCar_ = {};
+        enterSeat_ = -2;
+        lastOrder_ = 0;
     }
 
     const Vector3 target = toGame(s.pos);

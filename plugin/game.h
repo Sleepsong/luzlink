@@ -206,6 +206,8 @@ public:
     // S3.10: safely parks the puppet when partner is >320 m away (never deletes story leads / PERSCHAR),
     // or freezes it briefly while REQUEST_COLLISION_AT_COORD streams the ground on re-entry.
     void setPaused(bool paused);
+    // The partner is at the door of CAR (invalid: is not), on the way to SEAT. Before apply(), every frame.
+    void gettingInto(Entity car, int seat) { doorCar_ = car, doorSeat_ = seat; }
     void detailOptions(bool crouch, bool cover, bool rag) { crouch_ = crouch; cover_ = cover; rag_ = rag; }
     void setFarParked(bool farParked, Vec3 safeNearLocal);
     void setCollisionFreeze(bool freeze, Vec3 targetPos);
@@ -246,6 +248,9 @@ private:
     uint32_t sharedCarWaitAt_ = 0;
     Boarding boarding_;
     uint32_t lastWarpRetryAt_ = 0;
+    Entity doorCar_{}, enterCar_{};  // where the partner gets in; where this figure was told to
+    int doorSeat_ = -2, enterSeat_ = -2;
+    uint32_t enterAt_ = 0, enterSeen_ = 0;
     unsigned warpFails_ = 0, seatLogs_ = 0, ragLogs_ = 0;
     uint32_t seatBlockedAt_ = 0, ragAt_ = 0, ragSince_ = 0;
     bool seated_ = false;
