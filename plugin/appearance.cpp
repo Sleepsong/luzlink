@@ -129,23 +129,20 @@ struct FallbackPendingCol {
     bool active = false;
     Ped ped{};
     int32_t col = -1;
-    uint64_t reqHandle = 0;
-    uint64_t addHandle = 0;
     uint64_t createdMs = 0;
-    uint64_t equippedAtMs = 0;
-    bool equippedAfterLoad = false;
 };
 
 FallbackPendingCol g_fbPendingOutfits[16];
 
-// Staged outfits: the clothes are put on once, after the game has loaded them, instead of at once and again after.
-// The first way crashed the game (its allocator) on Proton and on Windows alike, a quarter of a second after a partner's
-// clothes were put on. [appearance] staged=: 1 always (default), 0 never.
-bool g_staged = true;
-// [appearance] kits=1: the exact clothes, piece by piece. Off: the _ASYNC calls below get 0 as their task type, which is no
-// valid one, and the game's allocator crashes within two seconds (seen on Proton and Windows). 0 only an outfit as a
-// whole, which the two leads do not have: theirs reads 0.
-bool g_kits = false;
+// The clothes go on the way the game's own shops do it (traced 2026-12-22): fill a collection, then one call that starts a
+// background task. That call wants the task's type, a number that differs between script programs. Until then it got 0,
+// some other type: the game wrote its result over the script heap and its allocator crashed within two seconds, on Proton
+// and on Windows. [appearance] kits=0 turns the pieces off, and leaves only outfits as a whole, which the leads don't have.
+bool g_kits = true;
+uint64_t g_typeHash = 0;  // the task type's name, the same in every program; learned once, kept in the ini
+int g_stagedLogs = 0;
+constexpr uint64_t kHoldMs = 10000;  // how long the collection is kept: the task reads it
+
 // Written to the ini while clothes are being put on and taken out after. Still there at the start: the game went down in
 // between, and the clothes stay off until the user sets kits_crashed=0.
 std::wstring g_ini;
@@ -160,152 +157,184 @@ constexpr uint64_t kStagedLoadMs = 10000;  // how long the clothes may take to l
 constexpr uint64_t kStagedHoldMs = 1500;   // how long the collection is kept after they are put on
 
 // Written before each step: after a crash the last line says which one it was.
-void stagedLog(const char* what, int col, uint64_t value) {
-    if (!g_staged || g_stagedLogs >= 80) return;
+void outfitLog(const char* what, int col, uint64_t value) {
+    if (g_stagedLogs >= 80) return;
     ++g_stagedLogs;
     char b[160];
-    std::snprintf(b, sizeof(b), "LuzLink: outfit (staged): %s, collection %d (0x%llX)", what, col,
+    std::snprintf(b, sizeof(b), "LuzLink: outfit: %s, collection %d (0x%llX)", what, col,
                   static_cast<unsigned long long>(value));
     shareLog(b);
 }
 
+// ---- The task's type (docs of LuzHook: SPAWNING.md) ----------------------------------------------------------------
+struct TypeRange {
+    uint64_t module, x;
+    uint32_t first, end;
+};
+
+bool inGameImage(uint64_t p) {
+    const uint64_t base = ecs::gameBaseAddr();
+    if (!base || p < base) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    return p < base + nt->OptionalHeader.SizeOfImage;
+}
+
+uint64_t callProgram(uint64_t fn, uint64_t ctx) {
+    __try {
+        return reinterpret_cast<uint64_t (*)(uint64_t)>(fn)(ctx);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// The script program this thread runs, through the game's TLS block, whose slot differs from start to start.
+uint64_t scriptProgram() {
+    static int known = -1;
+    for (int k = -1; k < 128; ++k) {
+        const int slot = k < 0 ? known : k;
+        uint64_t blk = 0, ctx = 0, vt = 0, fn = 0, tab = 0;
+        uint32_t count = 0;
+        if (slot < 0 || !memRead(__readgsqword(0x58) + static_cast<uint64_t>(slot) * 8, &blk, 8) || !blk ||
+            !memRead(blk + 0x1478, &ctx, 8) || !ctx || !memRead(ctx, &vt, 8) || !inGameImage(vt) ||
+            !memRead(vt + 0x20, &fn, 8) || !inGameImage(fn))
+            continue;
+        const uint64_t prog = callProgram(fn, ctx);
+        if (!prog || !memRead(prog + 0x144, &count, 4) || !count || !memRead(prog + 0x148, &tab, 8) || !tab) continue;
+        known = slot;
+        return prog;
+    }
+    return 0;
+}
+
+bool pinObject(uint64_t fn, void* holder, uint64_t obj) {
+    __try {
+        reinterpret_cast<void (*)(void*, void*)>(fn)(holder, reinterpret_cast<void*>(obj));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// This program's number for the task that dresses somebody; 0 when it is not known for sure.
+uint32_t dressTaskType() {
+    static uint64_t forProgram = 0, forHash = 0;
+    static uint32_t found = 0;
+    if (!ecs::buildSupported()) return 0;
+    const uint64_t prog = scriptProgram();
+    if (!prog) return 0;
+    if (prog == forProgram && forHash == g_typeHash && g_typeHash) return found;
+    uint64_t tab = 0;
+    uint32_t count = 0;
+    if (!memRead(prog + 0x148, &tab, 8) || !memRead(prog + 0x144, &count, 4) || count > 64) return 0;
+    std::vector<TypeRange> ranges(count);
+    if (!memRead(tab, ranges.data(), ranges.size() * sizeof(TypeRange))) return 0;
+    static_assert(sizeof(TypeRange) == 24);
+    // The game's own calls from this one program had 38325. The program is known by its table; in others that number is
+    // another type.
+    constexpr uint32_t kSeen = 38325;
+    for (const TypeRange& r : ranges) {
+        uint64_t recs = 0, hash = 0;
+        if (r.first != 33336 || r.end != 44357 || !memRead(r.module + 0x30, &recs, 8) ||
+            !memRead(recs + (kSeen - r.first) * 136ull + 0x10, &hash, 8) || !hash)
+            continue;
+        if (hash != g_typeHash) {
+            g_typeHash = hash;
+            wchar_t w[24];
+            swprintf(w, 24, L"0x%016llX", static_cast<unsigned long long>(hash));
+            if (!g_ini.empty()) WritePrivateProfileStringW(L"appearance", L"task_type", w, g_ini.c_str());
+        }
+        outfitLog("the task type read from the program", static_cast<int>(kSeen), hash);
+        forProgram = prog;
+        forHash = hash;
+        return found = kSeen;
+    }
+    forProgram = prog;
+    forHash = g_typeHash;
+    found = 0;
+    std::vector<uint8_t> buf;
+    for (const TypeRange& r : ranges) {
+        uint64_t recs = 0;
+        if (!g_typeHash || r.end <= r.first || r.end - r.first > 100000 || !memRead(r.module + 0x30, &recs, 8)) continue;
+        for (uint32_t at = r.first; at < r.end && !found; at += 1024) {
+            const uint32_t n = std::min<uint32_t>(1024, r.end - at);
+            buf.resize(n * 136ull);
+            if (!memRead(recs + (at - r.first) * 136ull, buf.data(), buf.size())) break;
+            for (uint32_t k = 0; k < n; ++k) {
+                uint64_t h = 0;
+                std::memcpy(&h, buf.data() + k * 136ull + 0x10, 8);
+                if (h == g_typeHash) {
+                    found = at + k;
+                    break;
+                }
+            }
+        }
+        if (found) break;
+    }
+    outfitLog(found ? "the task type found in another program" : "the task type is not known in this program, no clothes",
+              static_cast<int>(found), g_typeHash);
+    return found;
+}
+
 void fbReleaseSlot(FallbackPendingCol& s) {
-    stagedLog(s.equippedAfterLoad ? "releasing" : "releasing, never put on", s.col, s.reqHandle);
-    if (s.reqHandle != 0 && nativeExists(kReleaseOutfitRequest)) {
-        MISC::_RELEASE_OUTFIT_REQUEST(s.reqHandle & 0xFFFFFFFFull, static_cast<int>((s.reqHandle >> 32) & 0xFFFFFFFFull));
-    }
-    if (s.addHandle != 0 && nativeExists(kReleaseOutfitRequest)) {
-        MISC::_RELEASE_OUTFIT_REQUEST(s.addHandle & 0xFFFFFFFFull, static_cast<int>((s.addHandle >> 32) & 0xFFFFFFFFull));
-    }
-    if (static_cast<int16_t>(s.col) != -1 && nativeExists(kReleaseOutfitCollection)) {
-        _UNNAMED::_RELEASE_OUTFIT_COLLECTION(s.col);
-    }
+    outfitLog("releasing", s.col, 0);
+    if (static_cast<int16_t>(s.col) != -1 && nativeExists(kReleaseOutfitCollection)) _UNNAMED::_RELEASE_OUTFIT_COLLECTION(s.col);
     s = FallbackPendingCol{};
 }
 
-void fbPumpPendingOutfits(const Ped* releaseForPed) {
+void fbPumpPendingOutfits() {
     const uint64_t now = GetTickCount64();
-    const bool hasLoaded = nativeExists(kHasOutfitRequestLoaded);
-    const bool hasAddInv = nativeExists(kAddInventoryItemToPed);
+    static uint64_t busyAt = 0;
+    bool any = false;
     for (FallbackPendingCol& s : g_fbPendingOutfits) {
         if (!s.active) continue;
-        if (releaseForPed && s.ped.a == releaseForPed->a && s.ped.b == releaseForPed->b) {
-            fbReleaseSlot(s);
-            continue;
-        }
-        const uint64_t age = now >= s.createdMs ? (now - s.createdMs) : 0;
-        if (!s.ped.valid() || !ENTITY::DOES_ENTITY_EXIST(s.ped) ||
-            (g_staged ? !s.equippedAfterLoad && age >= kStagedLoadMs : age >= 2500)) {
-            fbReleaseSlot(s);
-            continue;
-        }
-        bool loaded = false;
-        if (s.reqHandle != 0 && hasLoaded) {
-            loaded = MISC::_HAS_OUTFIT_REQUEST_LOADED(s.reqHandle & 0xFFFFFFFFull,
-                                                       static_cast<int>((s.reqHandle >> 32) & 0xFFFFFFFFull)) != 0;
-        } else if (age >= 250) {
-            loaded = true;
-        }
-        if (loaded && !s.equippedAfterLoad && hasAddInv) {
-            s.equippedAfterLoad = true;
-            s.equippedAtMs = now;
-            stagedLog("loaded, putting it on", s.col, age);
-            const uint64_t h = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(s.ped, s.col, 0, 0);
-            if (s.addHandle == 0) s.addHandle = h;
-            stagedLog("put on", s.col, h);
-        }
-        if (s.equippedAfterLoad && age >= 1200 && now >= s.equippedAtMs + (g_staged ? kStagedHoldMs : 450)) fbReleaseSlot(s);
+        any = true;
+        if (now >= s.createdMs + kHoldMs) fbReleaseSlot(s);
     }
-    static uint64_t busyAt = 0;
-    if (releaseForPed) busyAt = now;  // about to dress somebody
-    if (std::any_of(std::begin(g_fbPendingOutfits), std::end(g_fbPendingOutfits), [](const auto& s) { return s.active; }))
-        busyAt = now;
-    else if (g_marked && now >= busyAt + 3000)
-        markDressing(false);
+    if (any) busyAt = now;
+    else if (g_marked && now >= busyAt + 3000) markDressing(false);
 }
 
-BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t baseOutfitHash, const LhOutfitKit* kits, int count, int flags) {
-    if (!ecs::canApplyOutfitCollection(ped) || count < 0 || (count > 0 && !kits)) return FALSE;
-    if (baseOutfitHash == 0 && count == 0) return FALSE;
+BOOL fallbackApplyPedOutfitKits(Ped ped, uint32_t, const LhOutfitKit* kits, int count, int) {
+    if (!ecs::canApplyOutfitCollection(ped) || count <= 0 || !kits) return FALSE;
     if (!nativeExists(kRequestOutfitCollection) || !nativeExists(kInsertOutfitCollectionItem) ||
-        !nativeExists(kForceApplyOutfitFromCollection) || !nativeExists(kReleaseOutfitCollection))
+        !nativeExists(kAddInventoryItemToPed) || !nativeExists(kReleaseOutfitCollection))
         return FALSE;
+    FallbackPendingCol* dst = nullptr;
+    for (FallbackPendingCol& s : g_fbPendingOutfits)
+        if (!s.active) dst = &s;
+    if (!dst) return FALSE;  // sixteen under way
+    const uint32_t type = dressTaskType();
+    if (!type) return FALSE;
 
-    markDressing(true);
-    fbPumpPendingOutfits(&ped);
-
-    if (baseOutfitHash != 0 && nativeExists(kRequestOutfitPreload)) {
-        (void)MISC::_REQUEST_OUTFIT_PRELOAD(static_cast<int>(baseOutfitHash));
-    }
     const int col = PLAYER::_REQUEST_OUTFIT_COLLECTION();
     if (static_cast<int16_t>(col) == -1) return FALSE;
-
     int inserted = 0;
     const int n = std::min<int>(count, static_cast<int>(kMaxOutfitKits));
     for (int i = 0; i < n; ++i) {
         if (kits[i].kit == 0) continue;
         const uint64_t packed = static_cast<uint64_t>(kits[i].kit) | (static_cast<uint64_t>(kits[i].variant) << 32);
-        if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packed)) {
-            ++inserted;
-        } else if (kits[i].variant != 0) {
-            const uint64_t packedZero = static_cast<uint64_t>(kits[i].kit);
-            if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packedZero)) ++inserted;
-        }
-        if (kits[i].extra != 0 && kits[i].extra != kits[i].kit) {
-            const uint64_t packedExtra = static_cast<uint64_t>(kits[i].extra);
-            if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packedExtra)) ++inserted;
-        }
+        if (MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, packed)) ++inserted;
+        else if (kits[i].variant != 0 && MISC::_INSERT_OUTFIT_COLLECTION_ITEM(col, static_cast<uint64_t>(kits[i].kit))) ++inserted;
     }
-    stagedLog("filled (pieces)", col, static_cast<uint64_t>(inserted));
-    const BOOL filtered = MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED(col, static_cast<uint64_t>(baseOutfitHash), ped, flags);
-
-    BOOL applied = FALSE;
-    uint64_t reqHandle = 0;
-    uint64_t addHandle = 0;
-    if ((filtered || inserted > 0) && nativeExists(kFetchOutfitCollectionKitsAsync) &&
-        nativeExists(kAddInventoryItemToPed)) {
-        stagedLog("loading", col, filtered ? 1 : 0);
-        reqHandle = MISC::_FETCH_OUTFIT_COLLECTION_KITS_ASYNC(col, 0, 0);
-        if (!g_staged) addHandle = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(ped, col, 0, 0);
-        applied = TRUE;
+    if (inserted == 0) {
+        _UNNAMED::_RELEASE_OUTFIT_COLLECTION(col);
+        return FALSE;
     }
-    if (!applied && baseOutfitHash != 0) {
-        if (nativeExists(kSetPresetOutfitForPed) && PED::_SET_PRESET_OUTFIT_FOR_PED(ped, static_cast<int>(baseOutfitHash))) {
-            applied = TRUE;
-        }
+    markDressing(true);
+    dst->active = true;
+    dst->ped = ped;
+    dst->col = col;
+    dst->createdMs = GetTickCount64();
+    fbPumpPendingOutfits();
+    outfitLog("filled, putting it on", col, static_cast<uint64_t>(inserted));
+    const uint64_t task = _UNNAMED::_ADD_INVENTORY_ITEM_TO_PED(ped, col, 0, static_cast<int>(type));
+    // Held for good, as a script that waits for it would: a few objects per session.
+    if (task > 0x10000) {
+        alignas(16) uint64_t holder[4] = {};
+        if (!pinObject(ecs::gameBaseAddr() + 0x381A110ull, holder, task)) outfitLog("could not hold the task", col, task);
     }
-    if (applied) {
-        FallbackPendingCol* dst = nullptr;
-        FallbackPendingCol* oldest = &g_fbPendingOutfits[0];
-        for (FallbackPendingCol& s : g_fbPendingOutfits) {
-            if (!s.active) {
-                dst = &s;
-                break;
-            }
-            if (s.createdMs < oldest->createdMs) oldest = &s;
-        }
-        if (!dst) {
-            fbReleaseSlot(*oldest);
-            dst = oldest;
-        }
-        dst->active = true;
-        dst->ped = ped;
-        dst->col = col;
-        dst->reqHandle = reqHandle;
-        dst->addHandle = addHandle;
-        dst->createdMs = GetTickCount64();
-        dst->equippedAtMs = 0;
-        dst->equippedAfterLoad = false;
-        return TRUE;
-    }
-    if (reqHandle != 0 && nativeExists(kReleaseOutfitRequest)) {
-        MISC::_RELEASE_OUTFIT_REQUEST(reqHandle & 0xFFFFFFFFull, static_cast<int>((reqHandle >> 32) & 0xFFFFFFFFull));
-    }
-    if (addHandle != 0 && nativeExists(kReleaseOutfitRequest)) {
-        MISC::_RELEASE_OUTFIT_REQUEST(addHandle & 0xFFFFFFFFull, static_cast<int>((addHandle >> 32) & 0xFFFFFFFFull));
-    }
-    _UNNAMED::_RELEASE_OUTFIT_COLLECTION(col);
-    return applied;
+    outfitLog("put on", col, task);
+    return TRUE;
 }
 
 int readKits(Ped ped, std::vector<OutfitKit>& out) {
@@ -331,12 +360,10 @@ BOOL applyKits(Ped ped, uint32_t baseOutfitHash, const std::vector<OutfitKit>& k
     for (const OutfitKit& k : kits) {
         if (k.kit != 0) raw.push_back({k.kit, k.variant, k.flags, k.extra});
     }
-    auto& b = bridge();
     const LhOutfitKit* ptr = raw.empty() ? nullptr : raw.data();
     const int cnt = static_cast<int>(raw.size());
-    // LuzHook's own does the same as the one here, but puts the clothes on at once.
-    return b.applyKits && !g_staged ? b.applyKits(ped, baseOutfitHash, ptr, cnt, flags)
-                       : fallbackApplyPedOutfitKits(ped, baseOutfitHash, ptr, cnt, flags);
+    // Not LuzHook's own applyPedOutfitKits: it passes 0 as the task type.
+    return fallbackApplyPedOutfitKits(ped, baseOutfitHash, ptr, cnt, flags);
 }
 
 int iniInt(const std::wstring& ini, const wchar_t* sec, const wchar_t* key, int def) {
@@ -388,7 +415,7 @@ bool applyPedOutfitKitsBridge(Entity ped, uint32_t baseOutfitHash, const std::ve
 void pollPendingOutfitsBridge() {
     auto& b = bridge();
     if (b.pollOutfits) b.pollOutfits();
-    fbPumpPendingOutfits(nullptr);
+    fbPumpPendingOutfits();
 }
 
 void AppearanceSync::load(const std::wstring& iniPath) {
@@ -396,8 +423,10 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     cfg_.syncSurface = iniInt(iniPath, L"appearance", L"surface", 1) != 0;
     cfg_.probe = iniInt(iniPath, L"appearance", L"probe", 1) != 0;
     g_ini = iniPath;
-    g_staged = iniInt(iniPath, L"appearance", L"staged", 1) != 0;
-    g_kits = iniInt(iniPath, L"appearance", L"kits", 0) != 0;
+    wchar_t type[32] = {};
+    GetPrivateProfileStringW(L"appearance", L"task_type", L"0", type, 32, iniPath.c_str());
+    g_typeHash = wcstoull(type, nullptr, 0);
+    g_kits = iniInt(iniPath, L"appearance", L"kits", 1) != 0;
     if (iniInt(iniPath, L"appearance", L"dressing", 0) != 0) {
         WritePrivateProfileStringW(L"appearance", L"dressing", L"0", iniPath.c_str());
         WritePrivateProfileStringW(L"appearance", L"kits_crashed", L"1", iniPath.c_str());
@@ -408,8 +437,8 @@ void AppearanceSync::load(const std::wstring& iniPath) {
     }
     const auto& b = bridge();
     char msg[176];
-    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d staged=%d kits=%d bridge=%s",
-                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0, g_staged ? 1 : 0, g_kits ? 1 : 0,
+    std::snprintf(msg, sizeof(msg), "LuzLink: appearance: enabled=%d surface=%d probe=%d task_type=%d kits=%d bridge=%s",
+                  cfg_.enabled ? 1 : 0, cfg_.syncSurface ? 1 : 0, cfg_.probe ? 1 : 0, g_typeHash ? 1 : 0, g_kits ? 1 : 0,
                   (b.getKits && b.applyKits) ? "LuzHook-SDK" : "direct-fallback");
     logLine(msg);
 }
@@ -671,11 +700,12 @@ void AppearanceSync::tickPuppet(Entity puppetPed, uint32_t playoutMs, bool timed
                 }
                 const size_t minNeeded = std::min<size_t>(target->kits.size(), 4);
                 if (overlap < minNeeded && actualKits.size() != target->kits.size()) mismatch = true;
+                outfitLog("checked: pieces wanted (number), pieces on (hex)", static_cast<int>(target->kits.size()), overlap);
             }
         } else if (target->outfitHash != 0 && actualOutfit != target->outfitHash) {
             mismatch = true;
         }
-        if (mismatch && verifyTries_ < 4) {
+        if (mismatch && verifyTries_ < 1) {
             ++verifyTries_;
             char wb[192];
             std::snprintf(wb, sizeof(wb),
@@ -704,7 +734,7 @@ void AppearanceSync::tickPuppet(Entity puppetPed, uint32_t playoutMs, bool timed
             verifyPedA_ = puppetPed.a;
             verifyPedB_ = puppetPed.b;
             verifyRevision_ = target->revision;
-            if (g_kits) verifyAtMs_ = nowMs + (g_staged ? static_cast<uint32_t>(kStagedLoadMs) + 1000u : 650u);
+            if (g_kits) verifyAtMs_ = nowMs + 5000u;
             if (g_kits && verifyAtMs_ == 0) verifyAtMs_ = 1u;
         }
         if (cfg_.probe) logProbeApply(puppetPed, *target, method, outfitOk);
