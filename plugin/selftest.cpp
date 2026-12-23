@@ -179,7 +179,7 @@ struct SelfTest::Impl {
     std::vector<Test> tests;
     size_t current = 0;
     bool active = false, begun = false;
-    uint32_t startedAt = 0, lookAt = 0, settleAt = 0;
+    uint32_t startedAt = 0, lookAt = 0, settleAt = 0, saidAt = 0;
     int passed = 0, failed = 0, skipped = 0;
 
     // What the tests share.
@@ -475,13 +475,23 @@ struct SelfTest::Impl {
             lookAt = now ? now : 1u;
             if (GetFileAttributesW(trigger.c_str()) == INVALID_FILE_ATTRIBUTES) return settleAt = 0, void();
             const Entity me = game::activeLocalPed();
-            const bool ready = there(me) && !g.inSession() && PED::IS_PED_ON_FOOT(me) && !ENTITY::IS_ENTITY_DEAD(me) &&
-                               PLAYER::IS_PLAYER_CONTROL_ON(game::activeLocalPlayerId());
+            const bool alive = there(me) && !ENTITY::IS_ENTITY_DEAD(me);
+            const bool riding = alive && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+            const bool ready = alive && !riding && !g.inSession();
+            // What holds it back, and what two less certain natives say, is written down: at first and every 30 s.
+            if (!saidAt || timeDiff(now, saidAt) >= 30000) {
+                saidAt = now ? now : 1u;
+                write("found selftest.txt: figure %d, alive %d, in a vehicle %d, in a session %d (control %d, on foot %d)%s", there(me) ? 1 : 0,
+                      alive ? 1 : 0, riding ? 1 : 0, g.inSession() ? 1 : 0,
+                      PLAYER::IS_PLAYER_CONTROL_ON(game::activeLocalPlayerId()) ? 1 : 0, alive && PED::IS_PED_ON_FOOT(me) ? 1 : 0,
+                      ready ? "; starts in 15 s" : "; waits");
+            }
             if (!ready) return settleAt = 0, void();
             if (!settleAt) return settleAt = now ? now : 1u, void();
             if (timeDiff(now, settleAt) < 15000) return;  // the world around is loaded by then
             DeleteFileW(trigger.c_str());
             active = true;
+            saidAt = 0;
             begun = false;
             current = 0;
             passed = failed = skipped = 0;
