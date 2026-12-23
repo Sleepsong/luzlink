@@ -63,6 +63,7 @@ public:
         int8_t maxPassengers = 0;
         Entity ref{};
     };
+    std::string handoverState(NetId id) const;  // for selftest.cpp
     VehicleMeta vehicleMeta(NetId id) const;
     bool requestVehicleOwnership(Link& link, NetId id, uint32_t now);
     void setSwapTransferOverride(NetId id) { swapTransferId_ = id; }

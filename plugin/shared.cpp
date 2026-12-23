@@ -1401,6 +1401,16 @@ NetId SharedWorld::idOf(Entity e) const {
     return it != byEntity_.end() ? it->second : 0;
 }
 
+std::string SharedWorld::handoverState(NetId id) const {
+    const auto* s = sync_.find(id);
+    if (!s) return "unknown here";
+    char b[200];
+    std::snprintf(b, sizeof(b), "here: mine %d, shown %d, pinned %d, may go %d, seats %X, confirming %d, personal lock %d, sampled %u", s->mine ? 1 : 0,
+                  s->visible ? 1 : 0, s->pinned ? 1 : 0, s->transferable ? 1 : 0, unsigned(s->frame.seats), s->confirming ? 1 : 0,
+                  personalLockId_ == id ? 1 : 0, unsigned(s->frame.timeMs));
+    return b;
+}
+
 NetId SharedWorld::adopt(Entity e, Thing kind, uint32_t now, EntityPriority priority, bool mission, Link* evictLink) {
     return adoptCore(e, kind, now, priority, mission, evictLink, true);
 }
@@ -3087,10 +3097,6 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                  // The dead go to whoever carries them; they are only given when asked for.
                  (kind == Thing::Ped && cfg_.pedHandoff && !(f.pedFlags & kPedFlagInVehicle) &&
                   (!isCopPed || (f.pedFlags & kPedFlagDead))));
-            // The partner's figure at the wheel does not keep the car from the partner: it is the one who asks for it.
-            if (kind == Thing::Vehicle && (f.seats & 1u) && exists(puppet) &&
-                VEHICLE::GET_PED_IN_VEHICLE_SEAT(b.ref, -1) == puppet)
-                f.seats &= static_cast<uint16_t>(~1u);
             sync_.update(id, f, canTransfer);
             continue;
         }

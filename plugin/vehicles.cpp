@@ -252,10 +252,29 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     const bool partnerDrives = cfg_.passengerRedirect && exists(puppet) && validMe && !myCar.valid();
     if (partnerDrives && !seatCar_.valid()) {
         const bool jacking = PED::IS_PED_JACKING(me) != FALSE && PED::GET_JACK_TARGET(me) == puppet;
-        const Entity toward = enteringNow ? PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE) : Entity{};
-        const bool wheel = exists(toward) && VEHICLE::GET_PED_IN_VEHICLE_SEAT(toward, kSeatDriver) == puppet &&
-                           ecs::canUsePedIntelligence(me) && PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) == kSeatDriver &&
-                           PLAYER::GET_PLAYER_WANTED_LEVEL(me) > 0;
+        Entity toward = enteringNow ? PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE) : Entity{};
+        const bool named = exists(toward);
+        // The game does not always say into which car: then it is the partner's, when that is at hand.
+        if (enteringNow && !named) {
+            const Entity theirs = PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
+            if (exists(theirs) && length(fromGame(ENTITY::GET_ENTITY_COORDS(theirs, FALSE)) -
+                                         fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE))) < 4.f)
+                toward = theirs;
+        }
+        const int aim = enteringNow && ecs::canUsePedIntelligence(me) ? PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) : -9;
+        const int stars = enteringNow ? PLAYER::GET_PLAYER_WANTED_LEVEL(me) : 0;
+        const bool theirCar = exists(toward) && VEHICLE::GET_PED_IN_VEHICLE_SEAT(toward, kSeatDriver) == puppet;
+        // Below 0: the wheel, or a seat the game does not tell.
+        const bool wheel = theirCar && aim < 0 && stars > 0;
+        if (enteringNow && theirCar && boardLogs_ < 12 && (aim != boardAim_ || named != boardNamed_)) {
+            ++boardLogs_;
+            char line[160];
+            std::snprintf(line, sizeof(line), "LuzLink: you get into the partner's car: seat aimed at %d, car named %d, stars %d", aim,
+                          named ? 1 : 0, stars);
+            shareLog(line);
+        }
+        boardAim_ = enteringNow ? aim : -99;
+        boardNamed_ = named;
         if (jacking || wheel) {
             seatCar_ = wheel ? toward : PED::GET_VEHICLE_PED_IS_USING(puppet, FALSE);
             seatFrom_ = now ? now : 1u;

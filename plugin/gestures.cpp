@@ -425,7 +425,11 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
                 const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
                 Vec3 head;
                 const bool known = bonePos(p, kBoneHead, head) && length(head - body) < 1.3f;
-                const Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
+                Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
+                // The arm stops short, and it is the food that has to arrive, not the wrist: as much further.
+                Vec3 more = (mouth - fromGame(ENTITY::GET_ENTITY_COORDS(propEnt_, FALSE))) * 0.6f;
+                if (const float far = length(more); far > 0.25f) more = more * (0.25f / far);
+                mouth = mouth + more;
                 PED::SET_PED_CAN_ARM_IK(p, TRUE);
                 PED::SET_IK_TARGET(p, a.propSlot == 2 ? 3 : 4, Entity{}, -1, toGame(mouth), 0, 250, 300);
                 if (biteLogs_ < 6 && stateAt_ != bittenAt_) {
@@ -465,6 +469,9 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
         TASK::TASK_HANDS_UP(p, 1200, Entity{}, -1, 0);
         break;
     case Pose::Phone:
+        // Somebody without a phone in the hand has no state to set.
+        if (!MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE(p))
+            MOBILE::_CREATE_MOBILE_PHONE_FOR_PED(p, FALSE, static_cast<int>(a.key), 1.f, FALSE, 0, FALSE);
         MOBILE::_SET_MOBILE_PHONE_STATE_FOR_PED(p, a.key);
         MOBILE::_SET_MOBILE_PHONE_TASK_STATE_FOR_PED(p, a.key, TRUE, 1.f);
         break;

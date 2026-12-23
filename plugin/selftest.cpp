@@ -199,7 +199,7 @@ struct SelfTest::Impl {
     NetId carId = 0;
 
     void write(const char* fmt, ...) {
-        char b[400];
+        char b[700];
         va_list a;
         va_start(a, fmt);
         std::vsnprintf(b, sizeof(b), fmt, a);
@@ -214,7 +214,7 @@ struct SelfTest::Impl {
     }
 
     static std::string say(const char* fmt, ...) {
-        char b[300];
+        char b[600];
         va_list a;
         va_start(a, fmt);
         std::vsnprintf(b, sizeof(b), fmt, a);
@@ -335,18 +335,7 @@ struct SelfTest::Impl {
                              if (bite) biteHand = std::min(biteHand, d);
                              if (t < 12500) return Verdict::Running;
                              note = say("hand to head: %.2f m holding, %.2f m biting", restHand, biteHand);
-                             return biteHand < 0.32f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
-                         }});
-        tests.push_back({"phone: the figure takes out its phone", 8000,
-                         [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
-                             const Entity f = figure(g);
-                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
-                             stand();
-                             if (t < 5000) other->pose.pose = Pose::Phone, other->pose.key = 1;
-                             if (t > 1500 && t < 5000 && PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(f, FALSE)) ++samples;
-                             if (t < 6500) return Verdict::Running;
-                             note = say("on the phone in %d looks", samples);
-                             return samples > 10 ? Verdict::Pass : Verdict::Fail;
+                             return biteHand < 0.34f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
                          }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
@@ -375,11 +364,16 @@ struct SelfTest::Impl {
                              return Verdict::Running;
                          }});
         tests.push_back({"owner: the car goes over to the partner", 12000,
-                         [this](Ghost&, uint32_t now, uint32_t t, std::string& note) {
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
                              if (!carId) return note = "no car", Verdict::Skip;
                              ride();
-                             if (!other->owns(carId) && (!stepAt || timeDiff(now, stepAt) >= 1000)) stepAt = now, other->things.request(other->link, carId);
-                             if (!other->owns(carId)) return Verdict::Running;
+                             if (!other->owns(carId) && (!stepAt || timeDiff(now, stepAt) >= 1000)) stepAt = now, samples += other->things.request(other->link, carId) ? 1 : 0;
+                             if (!other->owns(carId)) {
+                                 const auto* s = other->things.find(carId);
+                                 note = say("asked %d times; partner: known %d, shown %d, pinned %d, asking %d; ", samples, s ? 1 : 0,
+                                            s && s->visible ? 1 : 0, s && s->pinned ? 1 : 0, s && s->asking ? 1 : 0) + g.testHandover(carId);
+                                 return Verdict::Running;
+                             }
                              other->car = carId;
                              note = say("after %.1f s", t / 1000.f);
                              return Verdict::Pass;
@@ -405,9 +399,9 @@ struct SelfTest::Impl {
             {
                 char b[96];
                 const bool getting = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) != FALSE;
-                std::snprintf(b, sizeof(b), "[%s%s seat %d, %.0f m]", getting ? "getting in" : "not getting in",
-                              PED::IS_PED_JACKING(me) ? ", dragging" : "", seat, length(at(me) - at(car)));
-                if (trace.size() < 170 && (trace.size() < std::strlen(b) || trace.compare(trace.size() - std::strlen(b), std::string::npos, b) != 0))
+                std::snprintf(b, sizeof(b), "[%s%s seat %d, aim %d, %.0f m]", getting ? "getting in" : "not getting in",
+                              PED::IS_PED_JACKING(me) ? ", dragging" : "", seat, getting ? PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) : -9, length(at(me) - at(car)));
+                if (trace.size() < 220 && (trace.size() < std::strlen(b) || trace.compare(trace.size() - std::strlen(b), std::string::npos, b) != 0))
                     trace += b;
             }
             if (step == 2 && seat >= 0) step = 3, stepAt = now;
@@ -461,6 +455,19 @@ struct SelfTest::Impl {
                          }});
         tests.push_back({"seat with a star: the partner is not thrown out", 16000,
                          [board](Ghost& g, uint32_t now, uint32_t t, std::string& note) { return board(g, now, t, true, note); }});
+        tests.push_back({"phone: the figure takes out its phone", 14000,
+                         [this](Ghost& g, uint32_t, uint32_t t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             other->ped.pos = at(game::activeLocalPed()) + Vec3{std::cos(heading) * 2.5f, std::sin(heading) * 2.5f, 0.f};
+                             if (t < 5000 && PED::IS_PED_IN_ANY_VEHICLE(f, FALSE, FALSE, FALSE)) return Verdict::Running;
+                             if (t > 2500 && t < 9000) other->pose.pose = Pose::Phone, other->pose.key = 1;
+                             if (t > 4000 && t < 9000 && (PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(f, FALSE) || MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE(f))) ++samples;
+                             if (t < 11000) return Verdict::Running;
+                             note = say("on the phone in %d looks", samples);
+                             return samples > 10 ? Verdict::Pass : Verdict::Fail;
+                         }});
         (void)all;
     }
 

@@ -71,6 +71,8 @@ private:
     Entity seatCar_{};  // the partner drives it: this player goes into a passenger seat, now
     uint32_t seatFrom_ = 0;
     int seatTries_ = 0;
+    int boardAim_ = -99, boardLogs_ = 0;
+    bool boardNamed_ = false;
     const char* seatWhy_ = "";
     NetId redirectVeh_ = 0;
     int8_t redirectSeat_ = kSeatNone;
