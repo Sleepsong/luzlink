@@ -369,9 +369,30 @@ void GesturePlayer::stop(Entity p) {
     *this = {};
 }
 
+namespace {
+int biteLogs_ = 0;
+
+// Something to eat, drink or smoke, by its name in the list of models.
+bool goesToMouth(uint64_t model) {
+    const std::string name = modelName(model);
+    for (const char* word : {"_eat_", "drink", "cigar", "smok", "joint", "blunt", "vape", "food", "coffee", "beer", "soda", "bottle", "_can_", "snack"})
+        if (name.find(word) != std::string::npos) return true;
+    return false;
+}
+}  // namespace
+
 bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& local, uint32_t now, Vec3 at) {
-    if (a.serial != active_.serial || !samePose(a, active_)) {
+    if (a.pose == Pose::Item && active_.pose == Pose::Item && started_ && a.propModel && a.propModel == active_.propModel &&
+        a.propSlot == active_.propSlot && a.model == active_.model) {
+        // The same thing in the hand, held in another way: a bite, a sip, a puff. Not taken away and made again.
+        if (a.key != active_.key) {
+            if (timeDiff(now, stateAt_) >= 1500) restKey_ = active_.key, restKnown_ = true;
+            stateAt_ = now;
+        }
+        active_ = a;
+    } else if (a.serial != active_.serial || !samePose(a, active_)) {
         stop(p);
+        stateAt_ = now;
         active_ = a;
         requestedAt_ = now;
     }
@@ -395,6 +416,27 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
             renewed_ = now;
         }
         syncProp(p, a.propModel, a.propSlot, now);
+        // No call of the game plays the bite on somebody else: the hand goes to the mouth.
+        if (a.pose == Pose::Item && restKnown_ && a.key != restKey_ && timeDiff(now, stateAt_) < 3000 && propEnt_.valid()) {
+            if (mouthModel_ != a.propModel) mouthModel_ = a.propModel, toMouth_ = goesToMouth(a.propModel);
+            if (toMouth_) {
+                const float h = ENTITY::GET_ENTITY_HEADING(p);
+                const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
+                const Vec3 head = fromGame(PED::GET_PED_BONE_COORDS(p, 31086, Vector3{}));
+                const bool known = length(head - body) > 0.2f && length(head - body) < 1.3f;
+                const Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
+                PED::SET_PED_CAN_ARM_IK(p, TRUE);
+                PED::SET_IK_TARGET(p, a.propSlot == 2 ? 3 : 4, Entity{}, -1, toGame(mouth), 0, 250, 300);
+                if (biteLogs_ < 6 && stateAt_ != bittenAt_) {
+                    ++biteLogs_;
+                    char b[128];
+                    std::snprintf(b, sizeof(b), "LuzLink: pose item: hand to the mouth (state %08X, rest %08X, head %s)", a.key, restKey_,
+                                  known ? "found" : "guessed");
+                    shareLog(b);
+                }
+                bittenAt_ = stateAt_;
+            }
+        }
         if (!verified_ && timeDiff(now, startedAt_) >= 500) {
             verified_ = true;
             if (a.pose == Pose::Scenario) {

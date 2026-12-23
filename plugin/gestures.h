@@ -32,6 +32,9 @@ struct GestureReader {
 class GesturePlayer {
     Animation active_{};
     uint32_t requestedAt_ = 0, renewed_ = 0, startedAt_ = 0, loggedFailSerial_ = 0;
+    uint32_t stateAt_ = 0, restKey_ = 0, bittenAt_ = 0;
+    bool restKnown_ = false, toMouth_ = false;
+    uint64_t mouthModel_ = 0;
     bool requested_ = false, started_ = false, verified_ = false;
     uint32_t propTask_ = 0;
     uint64_t propTaskModel_ = 0, propEntModel_ = 0;

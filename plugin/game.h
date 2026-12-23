@@ -111,6 +111,7 @@ void shareLog(const char* line);
 bool takeSharedLog(std::string& out);  // the next line to send, for ghost.cpp
 bool deleteEntity(Entity& e);
 bool beingDeleted(Entity e);
+std::string modelName(uint64_t model);  // from the list of models, "" when it is not in it
 void tickDeletions(uint32_t now);  // once per tick: asks again for what is still there
 std::string deletionReport();
 unsigned undeletable();  // how many the game would not delete so far

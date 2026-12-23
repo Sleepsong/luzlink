@@ -199,7 +199,9 @@ BOOL fallbackApplyVehicleModItems(Vehicle veh, uint32_t presetHash, const uint32
             if (p[i] == v) return true;
         return false;
     };
-    const bool wholeList = n < static_cast<int>(kMaxEntityVehicleMods);
+    // A list much shorter than what the copy came with was read before the owner's game had put that car together. Taking
+    // the rest off left a SWAT truck as a set of wheels.
+    const bool wholeList = n < static_cast<int>(kMaxEntityVehicleMods) && n * 10 >= curN * 8;
     if (wholeList && curN > 0 && nativeExists(kRemoveModItemFromVehicle) && ecs::canMutateVehModItems(veh)) {
         for (int i = 0; i < curN; ++i) {
             if (cur[i] != 0 && !has(items, n, cur[i])) {
@@ -345,6 +347,14 @@ void writeIniBool(const std::wstring& ini, const wchar_t* key, bool on) {
 }
 
 }  // namespace
+
+std::string modelName(uint64_t model) {
+    for (const auto& shelf : kProps)
+        for (int i = 0; i < shelf.count; ++i)
+            for (int j = 0; j < shelf.groups[i].count; ++j)
+                if (shelf.groups[i].models[j].key == model) return shelf.groups[i].models[j].name;
+    return {};
+}
 
 Entity playerCar() {
     const auto& lf = localFrame();
@@ -1454,8 +1464,10 @@ void SharedWorld::logLooks(const char* whose, NetId id, Entity e, const Descript
     const bool law = nativeExists(kIsLawEnforcementVehicle) && ecs::canQueryLawVehicle(e) &&
                      VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE(e) != FALSE;
     int& left = law ? lawLooksLeft_ : looksLeft_;
-    if (left <= 0) return;
-    --left;
+    // Every police model twice, however many came before it.
+    const bool fresh = law && lawModelsLogged_[want.model]++ < 2;
+    if (left <= 0 && !fresh) return;
+    if (left > 0) --left;
     char line[256];
     std::snprintf(line, sizeof(line),
                   "LuzLink: looks (%s): car %u model %016llX%s: base %08X/%08X, preset %08X/%08X, parts %zu/%d, %u missing, "
@@ -2951,7 +2963,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             const uint32_t pollPeriodMs = 4000u;
             const bool wantHeavyDesc =
                 (kind == Thing::Vehicle ? vehicleLooks_ : cfg_.appearance) &&
-                (b.needsFullDesc ||
+                (b.needsFullDesc || (kind == Thing::Vehicle && !b.readAgain && b.nextDescPoll && timeDiff(now, b.nextDescPoll) >= 0) ||
                  (allowPeriodicVeh && (!b.nextDescPoll || timeDiff(now, b.nextDescPoll) >= 0)));
             const bool isPriority = s.priority >= EntityPriority::Interacted;
             const bool heavyGateOk =
@@ -2960,6 +2972,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                       : (!scanRanThisTick && (!lastHeavyDescAt_ || timeDiff(now, lastHeavyDescAt_) >= 40)));
             if (wantHeavyDesc && (kind == Thing::Vehicle || (kind == Thing::Ped && !(s.desc.flags & kDescAnimal))) &&
                 heavyDescThisTick < kMaxHeavyDescPerTick && heavyGateOk) {
+                if (!b.needsFullDesc) b.readAgain = true;  // once more after four seconds: the car may not have been finished
                 b.needsFullDesc = false;
                 b.nextDescPoll = now + pollPeriodMs;
                 ++heavyDescThisTick;
@@ -3035,6 +3048,10 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             }
             const bool isCopPed =
                 (kind == Thing::Ped) && (((f.combatFlags & kCombatFlagPolice) != 0) || ecs::isPedACopSafe(b.ref));
+            if (b.keptToPartner && (!shareCops || !targetPuppet || !exists(puppet)) && exists(b.ref)) {
+                b.keptToPartner = false;  // the chase is over: the game's again
+                PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(b.ref, FALSE);
+            }
             if (host_ && shareCops && targetPuppet && isCopPed && exists(puppet) &&
                 !(f.pedFlags & (kPedFlagDead | kPedFlagRagdoll | kPedFlagInVehicle)) &&
                 (!b.nextTargetCheckMs || timeDiff(now, b.nextTargetCheckMs) >= 0)) {
@@ -3047,7 +3064,16 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                     const bool targetingPup = PED::IS_PED_IN_COMBAT(b.ref, puppet) != FALSE;
                     // The game's police only know this player as wanted. Whoever is clearly closer to the partner goes for
                     // the partner; with both side by side, every other one.
-                    const bool forPartner = dPup + 6.f < dMe || (dPup < dMe + 6.f && (id & 1u) != 0);
+                    // Whoever lies on the ground is left alone: then all of them go for the other one.
+                    const bool wanted = PLAYER::GET_PLAYER_WANTED_LEVEL(me) > 0;
+                    const bool forPartner = wanted && !peerDown_ && dPup < 120.f &&
+                                            (meDown_ || dPup + 6.f < dMe || (dPup < dMe + 6.f && (id & 1u) != 0));
+                    // The game's police think again all the time and only know this player: kept to it meanwhile.
+                    if (forPartner != b.keptToPartner) {
+                        b.keptToPartner = forPartner;
+                        PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(b.ref, forPartner ? TRUE : FALSE);
+                        if (!forPartner && targetingPup) TASK::CLEAR_PED_TASKS(b.ref, FALSE, FALSE);
+                    }
                     if (forPartner && !targetingPup && nativeExists(kTaskCombatPed))
                         TASK::TASK_COMBAT_PED(b.ref, puppet, 0, 0, 16, 0);
                     ++copsSeen_[targetingPup ? 1 : targetingMe ? 0 : 2];

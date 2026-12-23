@@ -3910,6 +3910,7 @@ void Ghost::tick() {
                     [this](const std::string& t, bool pop, int tone) { say(t, pop, tone); },
                     [this]() { return flyToPartner(); });
                 const auto dwAfter = downed_.info().stats;
+                shared_.setDowned(downed_.localDowned(), downed_.peerDowned());
                 static uint32_t calmAt = 0;
                 if ((downed_.localDowned() || downed_.peerDowned()) && (!calmAt || timeDiff(now, calmAt) >= 500)) {
                     calmAt = now ? now : 1u;

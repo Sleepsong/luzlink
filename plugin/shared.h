@@ -107,6 +107,7 @@ public:
     float nearestPolice(uint32_t now, Vec3 here);
     // This game's officers fighting TARGET stop; returns how many.
     int calmPolice(Entity target);
+    void setDowned(bool me, bool peer) { meDown_ = me, peerDown_ = peer; }
     void setMissionActive(bool active) { missionActive_ = active; }
     void setMissionRange(bool active, float farRangeM = 250.f);
     uint16_t farMissionCount() const { return farMissionCount_; }
@@ -132,6 +133,8 @@ private:
         Entity ref{};
         bool created = false;          // spawned locally as a remote copy
         bool following = false;        // currently driven by remote owner
+        bool readAgain = false;        // this player's car: looked at a second time once it was finished
+        bool keptToPartner = false;    // an officer told to go for the partner
         bool handedAway = false;       // originally local native entity that was handed to partner
         bool deadApplied = false;
         bool killedConfirmed = false;  // S5.7 reliable Killed confirmation received for remote ped
@@ -246,6 +249,8 @@ private:
     TrafficSeen trafficSeen_{};
     void logLooks(const char* whose, NetId id, Entity e, const Description& want, uint32_t base, uint32_t preset,
                   int items, unsigned missing, unsigned tries);
+    std::map<uint64_t, int> lawModelsLogged_;
+    bool meDown_ = false, peerDown_ = false;
     int looksLeft_ = 12, lawLooksLeft_ = 24, bodyLogs_ = 0;
     std::array<unsigned, 4> copsSeen_{};
     std::unordered_map<NetId, uint8_t> remade_;
