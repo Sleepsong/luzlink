@@ -179,6 +179,10 @@ int fallbackGetVehicleModItems(Vehicle veh, uint32_t* outItems, int cap, uint32_
     return static_cast<int>(count);
 }
 
+// A car can have more parts than a description carries (150 were seen, a description holds 128). Of such a car only the
+// parts sent are put on. Taking off "the others" stripped it of parts nobody had meant, on some the whole body.
+constexpr size_t kReadVehicleMods = 384;
+
 BOOL fallbackApplyVehicleModItems(Vehicle veh, uint32_t presetHash, const uint32_t* items, int count) {
     if (!veh.valid() || count < 0 || (count > 0 && !items)) return FALSE;
     const int n = std::min<int>(count, static_cast<int>(kMaxEntityVehicleMods));
@@ -187,7 +191,7 @@ BOOL fallbackApplyVehicleModItems(Vehicle veh, uint32_t presetHash, const uint32
         _UNNAMED::_APPLY_VEHICLE_PRESET_BY_HASH(veh, static_cast<int>(presetHash));
         did = TRUE;
     }
-    std::array<uint32_t, kMaxEntityVehicleMods> cur{};
+    std::array<uint32_t, kReadVehicleMods> cur{};
     const int curCount = fallbackGetVehicleModItems(veh, cur.data(), static_cast<int>(cur.size()), nullptr);
     const int curN = (curCount > 0) ? std::min<int>(curCount, static_cast<int>(cur.size())) : 0;
     auto has = [](const uint32_t* p, int len, uint32_t v) {
@@ -195,7 +199,8 @@ BOOL fallbackApplyVehicleModItems(Vehicle veh, uint32_t presetHash, const uint32
             if (p[i] == v) return true;
         return false;
     };
-    if (curN > 0 && nativeExists(kRemoveModItemFromVehicle) && ecs::canMutateVehModItems(veh)) {
+    const bool wholeList = n < static_cast<int>(kMaxEntityVehicleMods);
+    if (wholeList && curN > 0 && nativeExists(kRemoveModItemFromVehicle) && ecs::canMutateVehModItems(veh)) {
         for (int i = 0; i < curN; ++i) {
             if (cur[i] != 0 && !has(items, n, cur[i])) {
                 VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE(veh, static_cast<int>(cur[i]));
@@ -255,7 +260,7 @@ int readVehMods(Vehicle v, std::vector<uint32_t>& outItems, uint32_t& outBase, u
     outItems.clear();
     outBase = ecs::readCurrentVehicleItemSafe(v);
     outPreset = ecs::readVehiclePresetHashSafe(v);
-    std::array<uint32_t, kMaxEntityVehicleMods> buf{};
+    std::array<uint32_t, kReadVehicleMods> buf{};
     // Always use our VirtualQuery-free bulk SEH reader directly so hot-reloading LuzLink.asi never inherits
     // VirtualQuery stalls from an older LuzHook.dll still loaded in the game process.
     const int n = fallbackGetVehicleModItems(v, buf.data(), static_cast<int>(buf.size()), nullptr);
@@ -271,9 +276,8 @@ bool applyVehMods(Vehicle v, uint32_t presetHash, const std::vector<uint32_t>& i
     if (!ecs::canMutateVehModItems(v)) return presetHash == 0 && items.empty();
     const uint32_t* ptr = items.empty() ? nullptr : items.data();
     const int cnt = static_cast<int>(items.size());
-    auto& b = bridge();
-    return (b.applyVehMods ? b.applyVehMods(v, presetHash, ptr, cnt)
-                           : fallbackApplyVehicleModItems(v, presetHash, ptr, cnt)) != FALSE;
+    // Not LuzHook's own: it takes off whatever is not among the first 128.
+    return fallbackApplyVehicleModItems(v, presetHash, ptr, cnt) != FALSE;
 }
 
 int scanNearby(Ped center, bool vehicles, Entity* out, int cap) {
@@ -3096,6 +3100,21 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
             STREAMING::REQUEST_COLLISION_AT_COORD(toGame(f.pos));
         }
         if (!b.ref.valid()) continue;
+
+        if (kind == Thing::Vehicle && b.created && (!b.nextCopyCheck || timeDiff(now, b.nextCopyCheck) >= 0)) {
+            b.nextCopyCheck = now + 1000u + (static_cast<uint32_t>(id) * 13u) % 200u;
+            if (exists(b.ref) && !ENTITY::IS_ENTITY_VISIBLE(b.ref)) {
+                ENTITY::SET_ENTITY_VISIBLE(b.ref, TRUE);
+                ENTITY::SET_ENTITY_ALPHA(b.ref, 255, FALSE);
+                if (unhiddenCarLogs_ < 15) {
+                    ++unhiddenCarLogs_;
+                    char line[128];
+                    std::snprintf(line, sizeof(line), "LuzLink: car %u model %016llX was invisible, shown again", unsigned(id),
+                                  static_cast<unsigned long long>(s.desc.model));
+                    shareLog(line);
+                }
+            }
+        }
 
         // A copy that died or went invisible although the partner's person is well stays that way: the game does not
         // bring it back. Make it anew.
