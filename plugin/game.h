@@ -255,6 +255,10 @@ private:
     Entity doorCar_{}, enterCar_{};  // where the partner gets in; where this figure was told to
     int doorSeat_ = -2, enterSeat_ = -2;
     uint32_t enterAt_ = 0, enterSeen_ = 0;
+    uint32_t standAimAt_ = 0;  // when this figure was told to stand and aim, and where to
+    Vec3 standAimDir_{};
+    int standAimFails_ = 0;
+    bool standAimLogged_ = false;
     unsigned warpFails_ = 0, seatLogs_ = 0, ragLogs_ = 0;
     uint32_t seatBlockedAt_ = 0, ragAt_ = 0, ragSince_ = 0;
     bool seated_ = false;

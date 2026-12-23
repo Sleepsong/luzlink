@@ -1456,6 +1456,32 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
         } else if (fallen) {
             ENTITY::SET_ENTITY_VELOCITY(ped_, Vector3{});
         }
+        // Standing: the game's own aiming stance comes only with the task that walks and aims. Given a goal ahead and held
+        // where it is by a pace of nothing, it stands and aims. Where that does not work, the arms are bent (aimArms).
+        if (!down && !borrowed_ && aimMode_ == AimMode::Standing && standAimFails_ < 3 && lengthXY(aim_ - at) > 0.5f) {
+            const uint32_t t = nowMs();
+            const bool on = PED::_IS_PED_AIMING(ped_) != FALSE;
+            const Vec3 to = aim_ - at;
+            const Vec3 dir = Vec3{to.x, to.y, 0.f} * (1.f / lengthXY(to));
+            const bool turned = standAimAt_ && dir.x * standAimDir_.x + dir.y * standAimDir_.y < std::cos(0.45f);
+            const bool late = standAimAt_ && !on && timeDiff(t, standAimAt_) >= 2500;
+            if (late) ++standAimFails_;
+            if (!standAimLogged_ && standAimAt_ && (on || standAimFails_ >= 3)) {
+                standAimLogged_ = true;
+                shareLog(on ? "LuzLink: combat: standing aim: the game's own stance"
+                            : "LuzLink: combat: standing aim: no stance from the game, arms bent instead");
+            }
+            if (standAimFails_ >= 3) {
+                TASK::TASK_STAND_STILL(ped_, 300);
+            } else if (!standAimAt_ || turned || late) {
+                standAimAt_ = t ? t : 1u;
+                standAimDir_ = dir;
+                TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(ped_, toGame(s.pos + dir * 4.f), toGame(aim_), 0.1f, 0.25f, 0,
+                                                             0, 0u, Entity{});
+                lastOrder_ = t ? t : 1u;
+            }
+            if (missXY > 0.12f) ENTITY::SET_ENTITY_VELOCITY(ped_, toGame(correction.velocity));
+        }
         if (!down && !snapped_ && !borrowed_ && !aiming_ && !steer && lastOrder_) {  // arrived: stand, no task left
             TASK::TASK_STAND_STILL(ped_, 500);
             lastOrder_ = 0;
@@ -1483,7 +1509,7 @@ void Puppet::apply(const PedState& s, const VehicleState* veh, PuppetMode mode, 
     lastMove_ = s.move;
     lastTarget_ = s.pos;
     haveTarget_ = true;
-    if (aiming_ && (aimMode_ == AimMode::Standing || borrowed_ || !PED::_IS_PED_AIMING(ped_))) aimArms();
+    if (aiming_ && (borrowed_ || !PED::_IS_PED_AIMING(ped_))) aimArms();
     lookAround(local);
 }
 
@@ -1760,7 +1786,8 @@ void Puppet::stepAim(const PedState& s) {
     aimWalk_ = {};
     if (borrowed_) return;  // the game's companion keeps its own tasks
     if (was == AimMode::Vehicle && seated_) TASK::CLEAR_PED_TASKS(ped_, FALSE, FALSE);
-    if (aimMode_ == AimMode::Standing || (aimMode_ == AimMode::Off && was != AimMode::Vehicle)) {
+    standAimAt_ = 0;
+    if ((aimMode_ == AimMode::Standing && standAimFails_ >= 3) || (aimMode_ == AimMode::Off && was != AimMode::Vehicle)) {
         TASK::TASK_STAND_STILL(ped_, 300);  // ends a walk task still under way
         lastOrder_ = 0;
     } else {
@@ -1777,7 +1804,9 @@ void Puppet::aimArms() {
     const ArmTargets a = armTargets(at, aim_, weaponClass(weapon_), aimCtl_.recoil());
     PED::SET_PED_CAN_ARM_IK(ped_, TRUE);
     PED::SET_IK_TARGET(ped_, 4, Entity{}, -1, toGame(a.right), 0, 150, 200);
-    if (a.useLeft) PED::SET_IK_TARGET(ped_, 3, Entity{}, -1, toGame(a.left), 0, 150, 200);
+    // The other hand to the one with the weapon: aimed on its own it stretched out beside it, holding nothing.
+    constexpr int kRightHand = 57005;
+    if (a.useLeft) PED::SET_IK_TARGET(ped_, 3, ped_, kRightHand, Vector3{0.f, 0.f, 0.f, 0.f}, 0, 150, 200);
     PED::SET_PED_CAN_HEAD_IK(ped_, TRUE);
     PED::SET_IK_TARGET(ped_, 1, Entity{}, -1, toGame(a.head), 0, 200, 200);
 }
