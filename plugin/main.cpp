@@ -332,7 +332,10 @@ void scriptBody() {
     logLine("LuzLink: loaded (0.19.2, protocol 5: S1-S16, S1.11 Rooms/Friends, EntitySync 512/Combat, S14 V2, S15 PhoneTrade, Preflight & S12.6 resync; F4 co-op card, F9 ghost, F10 mode, "
             "F11 line, Shift+F9 record, Shift+F10 play, Shift+F11 hands up)");
     for (;;) {
-        const uint32_t a = g_actions.exchange(0);
+        uint32_t a = g_actions.exchange(0);
+        // F9 to F11 are for trying things out alone. VODKA has menus on F10 and F11, and with a partner connected F9
+        // ended the session and F10 changed how the partner's figure moves.
+        if (ghost.inSession()) a &= ~(kToggleLive | kCycleMode | kCycleNet | kToggleRecord | kTogglePlayback);
         if (a & kToggleLive) ghost.toggleLive();
         if (a & kCycleMode) ghost.cycleMode();
         if (a & kCycleNet) ghost.cycleNet();

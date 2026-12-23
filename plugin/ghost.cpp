@@ -344,6 +344,7 @@ void Ghost::handsUp() {
 }
 
 void Ghost::toggleLive() {
+    if (source_ == Source::Net) return;  // a test for one player: in a session it threw the partner out
     if (source_ == Source::Live) {
         stop();
         say("ghost off");
@@ -1032,7 +1033,7 @@ void Ghost::takeEvent(const std::vector<uint8_t>& msg, uint32_t now) {
                         const Vec3 d = puppet_.position() - lf.myPos;
                         if (d.x * d.x + d.y * d.y > 1e-4f) {
                             const float faceRad = std::atan2(-d.x, d.y);
-                            PED::SET_PED_DESIRED_HEADING(lf.me, faceRad * 57.2957795f);
+                            PED::SET_PED_DESIRED_HEADING(lf.me, faceRad);
                         }
                     }
                     if (rr.greetVoiceContext != 0 && speechOn_) (void)game::speak(puppet_.ped(), rr.greetVoiceContext);
@@ -3713,6 +3714,7 @@ void Ghost::tick() {
     TickPhasesUs phases{};
     const game::LocalFrameCache& lfTop = game::beginLocalFrame(now);
     game::tickPrewarmCleanup(now);
+    game::tickDeletions(game::nowMs());
     game::sweepSpawns();  // what cancelled or timed-out spawns created goes again
     {
         std::lock_guard<std::recursive_mutex> lock(netLock_);
@@ -4549,7 +4551,7 @@ void Ghost::sendInteractionKiss() {
         const Vec3 d = puppet_.position() - lf.myPos;
         if (d.x * d.x + d.y * d.y > 1e-4f) {
             const float faceRad = std::atan2(-d.x, d.y);
-            PED::SET_PED_DESIRED_HEADING(lf.me, faceRad * 57.2957795f);
+            PED::SET_PED_DESIRED_HEADING(lf.me, faceRad);
         }
     }
     traffic_.note(now, "interaction (S14 V2): tx Kiss");

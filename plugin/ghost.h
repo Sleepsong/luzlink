@@ -70,6 +70,7 @@ public:
 
     // Key actions (from tick, queued by the keyboard handler).
     void toggleLive();
+    bool inSession() const { return source_ == Source::Net; }
     // Co-op (M2), from the lobby (F4). host: waits on [net] port, or the next free one (KEEPKEY: with the last
     // session's key, so its invite code stays good); join: an invite code (S1.10), "ip", "ip:port" or a name. A return
     // code while hosting is punched.

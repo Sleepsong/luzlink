@@ -249,6 +249,7 @@ private:
     std::unordered_map<NetId, uint8_t> remade_;
     std::vector<std::pair<Entity, bool>> leftBehind_;
     bool vehicleLooks_ = true;       // [entities] vehicle_looks
+    uint32_t spawnPauseUntil_ = 0;
     unsigned modelFailures_ = 0, spawnRefused_ = 0, spawnLost_ = 0;
     uint32_t policeAt_ = 0;
     float policeDist_ = -1.f;

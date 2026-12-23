@@ -246,7 +246,7 @@ Animation GestureReader::read(const PedState& ped) {
                           a.pose == Pose::Door ? "door" : "item", a.key, itemId, localObject.valid() ? 1 : 0,
                           static_cast<unsigned long long>(a.model), static_cast<unsigned long long>(a.propModel),
                           static_cast<unsigned>(a.propSlot), a.point.x, a.point.y, a.point.z);
-            logLine(b);
+            shareLog(b);
         }
     }
     cachedLocalObject = localObject;

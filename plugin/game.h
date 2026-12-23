@@ -110,6 +110,9 @@ void wakeLead(Entity shell, uint64_t model);
 void shareLog(const char* line);
 bool takeSharedLog(std::string& out);  // the next line to send, for ghost.cpp
 bool deleteEntity(Entity& e);
+bool beingDeleted(Entity e);
+void tickDeletions(uint32_t now);  // once per tick: asks again for what is still there
+std::string deletionReport();
 unsigned undeletable();  // how many the game would not delete so far
 // This player stands on (or climbs) vehicle V, without sitting in it.
 bool standsOn(Entity ped, Entity v);

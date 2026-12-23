@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <array>
+#include <vector>
 #include <deque>
 #include <cstdlib>
 #include <unordered_map>
@@ -245,48 +247,82 @@ unsigned g_undeletable = 0;
 }
 unsigned undeletable() { return g_undeletable; }
 
+namespace {
+// Asked for, not gone yet. The game takes an entity away at the end of the frame at the earliest, so looking right after
+// the call found it still there, took that for a refusal, and gave it back to the game instead: invisible, far below the
+// map, for good. More than a thousand in four minutes, until no new car could be made.
+struct Leaving {
+    Entity e{};
+    uint32_t at = 0;
+    int tries = 1;
+};
+std::vector<Leaving> g_leaving;
+std::array<unsigned, 5> g_gone{};  // after how many calls they went
+
+void askDelete(Entity e, int attempt) {
+    alignas(16) Entity ref = e;
+    const auto at = reinterpret_cast<uint64_t>(&ref);
+    if (attempt > 1) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(e, TRUE, TRUE);
+    if (attempt == 3 && ENTITY::IS_ENTITY_A_VEHICLE(e)) VEHICLE::DELETE_VEHICLE(at);
+    else if (attempt == 3 && ENTITY::IS_ENTITY_A_PED(e)) PED::DELETE_PED(at);
+    else if (attempt == 4 && nativeExists(0x18DF83E9A16B15F6ull)) ENTITY::_DELETE_ENTITY_DEFERRED(e);
+    else lh::invoke<void>(kDeleteEntity, at);
+}
+
+// It will not go: out of sight and handed back to the game.
+void giveBack(Entity e) {
+    ++g_undeletable;
+    const Entity me = activeLocalPed();
+    const bool close = me.valid() && ENTITY::DOES_ENTITY_EXIST(me) &&
+                       length(fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE))) <= 20.f;
+    alignas(16) Entity ref = e;
+    // Never move or sink a vehicle beside the player: whoever stands on it goes along.
+    if (!(close && ENTITY::IS_ENTITY_A_VEHICLE(e))) {
+        ENTITY::SET_ENTITY_VISIBLE(e, FALSE);
+        ENTITY::SET_ENTITY_COLLISION(e, FALSE, FALSE, FALSE);
+        if (!close) ENTITY::SET_ENTITY_COORDS(e, Vector3{0, 0, -500.f, 0}, FALSE, FALSE, FALSE, FALSE, -1.f);
+    }
+    ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&ref));
+}
+}  // namespace
+
 bool deleteEntity(Entity& e) {
     if (!e.valid()) return true;
     entityUntrack(e);  // LuzHook need not clean it up on a reload any more
-    if (!ENTITY::DOES_ENTITY_EXIST(e)) {
-        e = Entity{};
-        return true;
-    }
-    alignas(16) Entity copy = e;
-    lh::invoke<void>(kDeleteEntity, reinterpret_cast<uint64_t>(&copy));  // the game clears COPY when it deleted it
-    if (!copy.valid() && !ENTITY::DOES_ENTITY_EXIST(e)) {
-        e = Entity{};
-        return true;
-    }
-    ++g_undeletable;
-    // Not ours to delete (the game checks the creating script): out of sight and released instead. Never a vehicle with
-    // this player close by: without collision it sinks through the ground, and whoever is on it sinks with it.
-    {
-        const Entity me = activeLocalPed();
-        if (ENTITY::IS_ENTITY_A_VEHICLE(e) && me.valid() && ENTITY::DOES_ENTITY_EXIST(me) &&
-            length(fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE)) - fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE))) <= 20.f) {
-            static int logs = 0;
-            if (logs < 20 && ++logs) logLine("LuzLink: a car next to you could not be removed, it stays");
-            alignas(16) Entity tmp = e;
-            ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&tmp));
-            e = Entity{};
-            return false;
-        }
-    }
-    ENTITY::SET_ENTITY_VISIBLE(e, FALSE);
-    ENTITY::SET_ENTITY_COLLISION(e, FALSE, FALSE, FALSE);
-    // Whoever stands on it goes where it goes: with this player close by it only falls through the ground, or the
-    // player is dropped at the centre of the map, kilometres away.
-    const Entity me = activeLocalPed();
-    const bool playerNear = me.valid() && ENTITY::DOES_ENTITY_EXIST(me) &&
-                            length(fromGame(ENTITY::GET_ENTITY_COORDS(me, FALSE)) -
-                                   fromGame(ENTITY::GET_ENTITY_COORDS(e, FALSE))) <= 20.f;
-    if (playerNear) ENTITY::FREEZE_ENTITY_POSITION(e, FALSE);
-    else ENTITY::SET_ENTITY_COORDS(e, Vector3{0, 0, -500.f, 0}, FALSE, FALSE, FALSE, FALSE, -1.f);
-    alignas(16) Entity tmp = e;
-    ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&tmp));
+    const Entity gone = e;
     e = Entity{};
-    return false;
+    if (!ENTITY::DOES_ENTITY_EXIST(gone) || beingDeleted(gone)) return true;
+    askDelete(gone, 1);
+    g_leaving.push_back({gone, nowMs(), 1});
+    return true;
+}
+
+bool beingDeleted(Entity e) {
+    return std::any_of(g_leaving.begin(), g_leaving.end(), [&](const Leaving& l) { return l.e == e; });
+}
+
+void tickDeletions(uint32_t now) {
+    std::erase_if(g_leaving, [&](Leaving& l) {
+        if (!ENTITY::DOES_ENTITY_EXIST(l.e)) {
+            ++g_gone[static_cast<size_t>(std::min(l.tries, 5) - 1)];
+            return true;
+        }
+        if (timeDiff(now, l.at) < 250) return false;
+        l.at = now;
+        if (++l.tries > 5) {
+            giveBack(l.e);
+            return true;
+        }
+        askDelete(l.e, l.tries);
+        return false;
+    });
+}
+
+std::string deletionReport() {
+    char b[96];
+    std::snprintf(b, sizeof(b), "removed at call 1..5: %u/%u/%u/%u/%u, on the way %zu", g_gone[0], g_gone[1], g_gone[2],
+                  g_gone[3], g_gone[4], g_leaving.size());
+    return b;
 }
 
 // ---- The local player ---------------------------------------------------------------------------------------------

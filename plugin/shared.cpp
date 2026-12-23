@@ -1864,8 +1864,19 @@ void SharedWorld::tickHostAmbient(Link& link, uint32_t now, uint8_t ambPhase, En
             const auto swaps = PopulationController::selectParkedSwap(sync_, here, peerPos, waiting, room);
             const uint32_t before = yielded;
             giveUp(swaps);
+            // The partner's game makes some ninety cars and no more: those on the road first, then the closest parked.
+            constexpr size_t kMostCars = 80;
+            const size_t shared = static_cast<size_t>(std::count_if(sync_.items().begin(), sync_.items().end(), [](const auto& it) {
+                return it.second.mine && it.second.desc.kind == Thing::Vehicle;
+            }));
+            const size_t movers = static_cast<size_t>(std::count_if(cands.begin(), cands.end(), [&](const AmbientCandidate& c) {
+                return !c.parked && length(c.pos - here) <= pop_.config().carRange;
+            }));
+            if (shared + movers > kMostCars)
+                giveUp(PopulationController::selectParkedSwap(sync_, here, peerPos, std::vector<float>(movers + 4, 0.f), 0, 16));
+            const size_t left = shared + movers < kMostCars ? kMostCars - shared - movers : 0;
             pop_.noteTrimmed(yielded - before);
-            room += yielded - before;
+            room = std::min<size_t>(room + (yielded - before), left);
         }
         std::vector<AmbientCandidate> keptCands;
         std::vector<RefCandidate> keptRefs;
@@ -2059,7 +2070,7 @@ void SharedWorld::tickGuestAmbientCleanup(uint32_t now, uint8_t ambPhase, Entity
     uint32_t cleaned = 0;
     for (size_t idx : picks) {
         Entity e = refs[idx];
-        if (!exists(e) || idOf(e) != 0 || ENTITY::IS_ENTITY_A_MISSION_ENTITY(e) ||
+        if (!exists(e) || beingDeleted(e) || idOf(e) != 0 || ENTITY::IS_ENTITY_A_MISSION_ENTITY(e) ||
             isProtected(e, me, puppet, secondary, bodyOwns))
             continue;
         if (cands[idx].kind == Thing::Vehicle) {
@@ -2600,6 +2611,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                           t.tooFar, t.occupied, unsigned(pop_.stats().guestCleaned), farthest, empty,
                           pedsHere, revived_, unhidden_, modelFailures_, spawnRefused_, spawnLost_, undeletable(),
                           pop_.mode() == PopulationMode::NearShared ? "shared" : "split");
+            shareLog(("LuzLink: " + deletionReport()).c_str());
         }
         shareLog(line);
     }
@@ -2671,6 +2683,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                         b.retry = now + 5000;
                         ++spawnFailures_;
                         ++spawnLost_;
+                        // The game is full or busy: more requests only fill the few places there are.
+                        spawnPauseUntil_ = now + 3000;
                     } else {
                         ++activeAsync;
                         if (s.desc.kind == Thing::Ped) ++activePeds;
@@ -2701,6 +2715,7 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
         for (const SpawnCand& sc : spawnQueue) {
             if (hasAsyncSpawn) {
                 if (startedThisTick >= 6) break;
+                if (sc.prio == EntityPriority::Ambient && spawnPauseUntil_ && timeDiff(now, spawnPauseUntil_) < 0) break;
             } else if (spawned) {
                 break;
             }
@@ -2751,6 +2766,8 @@ void SharedWorld::tick(Link& link, const Pacer& pacer, uint32_t now, uint32_t re
                 } else {
                     b.retry = now + 2000;
                     ++spawnRefused_;
+                    spawnPauseUntil_ = now + 2000;
+                    break;
                 }
             } else {
                 bool loading = false;

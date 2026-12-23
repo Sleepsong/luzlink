@@ -435,8 +435,14 @@ void VehicleDetailController::tick(Link& link, SharedWorld& shared, uint32_t now
             seen->second = open;
             if (e.mine) continue;
             std::vector<VehicleDetailAction> reports;
-            // Bonnet and boot only: the side doors open by themselves when somebody gets in, on both sides.
-            sync_.observeRemoteDoors(e.id, open & 0x30u, now, reports);
+            // Bonnet and boot, and the door beside this player's own seat. The others open by themselves when somebody gets
+            // in, on both sides.
+            uint8_t mine = 0x30;
+            if (e.ref == myCar) {
+                const int seat = seatOf(me, myCar);
+                if (seat >= -1 && seat < 3) mine |= static_cast<uint8_t>(1u << (seat + 1));
+            }
+            sync_.observeRemoteDoors(e.id, open & mine, now, reports);
             for (const auto& r : reports) link.post(encodeEvent(r));
             // Open on the partner's car, still shut here: push it open.
             const uint8_t want = static_cast<uint8_t>(sync_.ownerDoors(e.id) & ~open & 0x30);
