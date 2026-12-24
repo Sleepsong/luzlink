@@ -523,7 +523,7 @@ struct SelfTest::Impl {
                                  const int seat = game::seatOf(me, car);
                                  if (step == 0) {  // everything as it should be, then a moment of quiet
                                      step = 1;
-                                     VehicleController::rideTrial = i;
+                                     game::VehicleController::rideTrial = i;
                                      TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
                                      PED::SET_PED_INTO_VEHICLE(me, car, 0);
                                      if (kTrials[i].flags >= 0) AITRANSPORT::_SET_PED_USE_TRANSPORT_SEAT_PREFERENCE(me, car, 0, kTrials[i].flags, 0);
@@ -552,7 +552,7 @@ struct SelfTest::Impl {
                                  if (t < 9000) return Verdict::Running;
                                  PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
                                  if (kTrials[i].flags >= 0) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
-                                 VehicleController::rideTrial = -1;
+                                 game::VehicleController::rideTrial = -1;
                                  note = say("of %d looks: you drag %d (at him %d), you are dragged %d; he drags %d (at you %d), he is dragged %d; out of the seat %d%s", samples,
                                             lowSamples, meAimsAtHim, meDragged, heDrags, heAimsAtMe, heDragged, unknown, trace.c_str());
                                  return lowSamples == 0 && heDrags == 0 && meDragged == 0 && unknown == 0 ? Verdict::Pass : Verdict::Fail;
@@ -646,7 +646,7 @@ struct SelfTest::Impl {
         if (there(me)) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
         if (other) other->stop();
         other.reset();
-        VehicleController::rideTrial = -1;
+        game::VehicleController::rideTrial = -1;
         if (there(me)) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
         calmPolice(false);
         g.leave();
