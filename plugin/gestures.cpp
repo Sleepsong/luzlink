@@ -1,4 +1,6 @@
 #include "gestures.h"
+#include <algorithm>
+#include <vector>
 #include "game.h"
 #include "safe_ecs.h"
 #include <windows.h>
@@ -101,7 +103,33 @@ bool GestureReader::handsUp(uint32_t now, bool allowWhileLockon) {
     return true;
 }
 
+// Where this player's hands are while something is held: the partner's figure moves its own there. That is a sip, a bite, a
+// bottle taken out of a pack, a throw, without knowing which animation the game plays. Hanging arms are left to the figure.
+void GestureReader::readHands(Entity p, Animation& a) {
+    a.reach = 0;
+    if (a.pose != Pose::Item || !(a.propModel || a.propItem || a.propSlot)) {
+        raised = 0;
+        return;
+    }
+    const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
+    const float h = ENTITY::GET_ENTITY_HEADING(p);
+    for (int i = 0; i < 2; ++i) {
+        Vec3 hand;
+        const uint8_t bit = static_cast<uint8_t>(1u << i);
+        if (!bonePos(p, i ? static_cast<int>(0xA49BBD43u) : kBoneRightHand, hand)) continue;
+        const Vec3 d = hand - body;
+        if (!(d.z > ((raised & bit) ? -0.06f : 0.f)) || length(d) > 1.5f) {
+            raised &= static_cast<uint8_t>(~bit);
+            continue;
+        }
+        raised |= bit;
+        a.reach |= bit;
+        (i ? a.reachLeft : a.reachRight) = {d.x * std::cos(h) + d.y * std::sin(h), -d.x * std::sin(h) + d.y * std::cos(h), d.z};
+    }
+}
+
 Animation GestureReader::read(const PedState& ped) {
+    tickThrown(ped.timeMs);
     const auto& lf = localFrame();
     const Entity p = lf.valid ? lf.me : activeLocalPed();
     const bool validPed = lf.valid ? lf.meValid : (p.valid() && ENTITY::DOES_ENTITY_EXIST(p));
@@ -115,6 +143,7 @@ Animation GestureReader::read(const PedState& ped) {
     }
     if (lastReadMs != 0 && timeDiff(ped.timeMs, lastReadMs) < 150) {
         localObject = cachedLocalObject;
+        if (cachedAnim.pose == Pose::Item) readHands(p, cachedAnim);
         return cachedAnim;
     }
     lastReadMs = ped.timeMs ? ped.timeMs : 1u;
@@ -131,6 +160,28 @@ Animation GestureReader::read(const PedState& ped) {
         if (!keepHands) {
             handsPed = {};
             cachedAnim = {};
+            // What is held besides the weapon stays in the hand, and a bottle about to be thrown is such a thing itself.
+            const Entity weapon = nativeExists(kGetCurrentWeaponEntity) ? WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX(p, 0) : Entity{};
+            const bool bottle = WEAPON::GET_SELECTED_PED_WEAPON(p) == kThrownBottle;
+            const auto thing = [&](Entity e) { return e.valid() && ENTITY::DOES_ENTITY_EXIST(e) && e != weapon && ENTITY::IS_ENTITY_AN_OBJECT(e); };
+            const Entity left = nativeExists(kGetPedLeftHandEntity) ? ENTITY::_GET_PED_LEFT_HAND_ENTITY(p) : Entity{};
+            const uint64_t leftModel = thing(left) ? modelOf(left) : 0;
+            const uint64_t inRight = bottle && weapon.valid() && ENTITY::DOES_ENTITY_EXIST(weapon) ? modelOf(weapon) : 0;
+            if (!leftModel && !inRight) return a;
+            a.pose = Pose::Item;
+            if (bottle) a.propItem = kThrownBottle;
+            if (inRight) {
+                a.propModel = inRight;
+                a.propSlot = 1;
+                a.hasGrip = gripOf(p, 1, weapon, a.grip, a.gripRot);
+                if (leftModel) a.offModel = leftModel, a.offHasGrip = gripOf(p, 2, left, a.offGrip, a.offRot);
+            } else {
+                a.propModel = leftModel;
+                a.propSlot = 2;
+                a.hasGrip = gripOf(p, 2, left, a.grip, a.gripRot);
+            }
+            if (bottle) readHands(p, a);
+            cachedAnim = a;
             return a;
         }
     }
@@ -234,23 +285,28 @@ Animation GestureReader::read(const PedState& ped) {
                 a.propModel = handModel;
                 a.propSlot = handSlot;
                 a.hasGrip = gripOf(p, handSlot, handObj, a.grip, a.gripRot);
+                if (rHandModel && lHandModel) {
+                    a.offModel = lHandModel;
+                    a.offHasGrip = gripOf(p, 2, lHandObj, a.offGrip, a.offRot);
+                }
             }
             if (itemId != 0) a.propItem = itemId;
         }
         const uint64_t sig = (static_cast<uint64_t>(a.pose) << 56) ^ (static_cast<uint64_t>(a.key) << 24) ^
-                             static_cast<uint64_t>(itemId) ^ a.model ^ a.propModel;
+                             static_cast<uint64_t>(itemId) ^ a.model ^ a.propModel ^ (a.offModel << 1);
         if (sig != lastItemSig && itemProbeLogs < 32) {
             lastItemSig = sig;
             itemProbeLogs++;
             char b[224];
             std::snprintf(b, sizeof(b),
-                          "LuzLink: pose %s probe: state=0x%08X item=0x%08X obj=%d model=%016llX prop=%016llX(s=%u) at (%.1f, %.1f, %.1f)",
+                          "LuzLink: pose %s probe: state=0x%08X item=0x%08X obj=%d model=%016llX prop=%016llX(s=%u) left=%016llX hands=%u at (%.1f, %.1f, %.1f)",
                           a.pose == Pose::Door ? "door" : "item", a.key, itemId, localObject.valid() ? 1 : 0,
                           static_cast<unsigned long long>(a.model), static_cast<unsigned long long>(a.propModel),
-                          static_cast<unsigned>(a.propSlot), a.point.x, a.point.y, a.point.z);
+                          static_cast<unsigned>(a.propSlot), static_cast<unsigned long long>(a.offModel), unsigned(raised), a.point.x, a.point.y, a.point.z);
             shareLog(b);
         }
     }
+    readHands(p, a);
     cachedLocalObject = localObject;
     cachedAnim = a;
     return a;
@@ -282,97 +338,158 @@ bool GesturePlayer::faceTarget(Entity p, const Animation& a, const GestureReader
     return true;
 }
 
-void GesturePlayer::clearProp(Entity p) {
-    if (propTask_ != 0) {
-        if (HMODULE h = GetModuleHandleW(L"LuzHook.dll")) {
-            using CancelFn = void (*)(uint32_t);
-            if (auto fn = reinterpret_cast<CancelFn>(GetProcAddress(h, "cancelSpawn"))) fn(propTask_);
+namespace {
+struct Thrown {
+    Entity ent;
+    uint32_t at;
+};
+std::vector<Thrown> g_thrown;
+
+template <class F> F hook(const char* name) {
+    HMODULE h = GetModuleHandleW(L"LuzHook.dll");
+    return h ? reinterpret_cast<F>(GetProcAddress(h, name)) : nullptr;
+}
+}  // namespace
+
+void tickThrown(uint32_t now) {
+    for (size_t i = 0; i < g_thrown.size();) {
+        if (timeDiff(now, g_thrown[i].at) < 6000 && timeDiff(now, g_thrown[i].at) >= 0) {
+            ++i;
+            continue;
         }
-        propTask_ = 0;
-        propTaskModel_ = 0;
+        if (ENTITY::DOES_ENTITY_EXIST(g_thrown[i].ent)) deleteEntity(g_thrown[i].ent);
+        g_thrown.erase(g_thrown.begin() + static_cast<long>(i));
     }
-    if (propEnt_.valid() && p != activeLocalPed()) {
-        if (ENTITY::DOES_ENTITY_EXIST(propEnt_)) {
-            if (nativeExists(kDetachEntity)) ENTITY::DETACH_ENTITY(propEnt_, FALSE, FALSE);
-            deleteEntity(propEnt_);
-        }
-        propEnt_ = {};
-        propEntModel_ = 0;
-        propSlot_ = 0;
+}
+
+void HeldThing::clear(Entity p) {
+    if (task) {
+        if (auto cancel = hook<void (*)(uint32_t)>("cancelSpawn")) cancel(task);
+        task = 0;
+        taskModel = 0;
     }
+    if (ent.valid() && p != activeLocalPed() && ENTITY::DOES_ENTITY_EXIST(ent)) {
+        if (nativeExists(kDetachEntity)) ENTITY::DETACH_ENTITY(ent, FALSE, FALSE);
+        deleteEntity(ent);
+    }
+    ent = {};
+    model = 0;
+    gripped = false;
+}
+
+void HeldThing::release(Entity p, uint32_t now) {
+    if (!ent.valid() || !ENTITY::DOES_ENTITY_EXIST(ent) || !nativeExists(kDetachEntity)) return clear(p);
+    const float h = ENTITY::GET_ENTITY_HEADING(p);
+    ENTITY::DETACH_ENTITY(ent, TRUE, FALSE);
+    if (nativeExists(kSetEntityCollision)) ENTITY::SET_ENTITY_COLLISION(ent, TRUE, TRUE, FALSE);
+    ENTITY::SET_ENTITY_VELOCITY(ent, toGame(Vec3{-std::sin(h) * 11.f, std::cos(h) * 11.f, 4.f}));
+    g_thrown.push_back({ent, now ? now : 1u});
+    ent = {};
+    clear(p);
 }
 
 // Where the thing lies in the partner's hand, as the partner's game has it; without that, in the middle of the palm.
-void GesturePlayer::attachProp(Entity p, const Animation& a) {
-    const int hand = a.hasGrip ? handBone(p, a.propSlot) : -1;
-    if (hand >= 0) {
-        ENTITY::ATTACH_ENTITY_TO_ENTITY(propEnt_, p, hand, toGame(a.grip), toGame(a.gripRot), FALSE, FALSE, FALSE, TRUE, 2);
-        grip_ = a.grip, gripRot_ = a.gripRot, gripped_ = true;
+void HeldThing::attach(Entity p, uint8_t slot, bool hasGrip, Vec3 at, Vec3 turned) {
+    const int hand = hasGrip ? handBone(p, slot) : -1;
+    gripped = hand >= 0;
+    if (gripped) {
+        ENTITY::ATTACH_ENTITY_TO_ENTITY(ent, p, hand, toGame(at), toGame(turned), FALSE, FALSE, FALSE, TRUE, 2);
+        grip = at, rot = turned;
         return;
     }
-    gripped_ = false;
-    ENTITY::ATTACH_ENTITY_TO_ENTITY(propEnt_, p, resolveHandBoneIndex(p, a.propSlot), Vector3{}, Vector3{}, FALSE, FALSE, FALSE, TRUE, 2);
+    ENTITY::ATTACH_ENTITY_TO_ENTITY(ent, p, resolveHandBoneIndex(p, slot), Vector3{}, Vector3{}, FALSE, FALSE, FALSE, TRUE, 2);
 }
 
-void GesturePlayer::syncProp(Entity p, const Animation& a, uint32_t now) {
-    const uint64_t propModel = a.propModel;
-    const uint8_t propSlot = a.propSlot;
-    if (propModel == 0 || !p.valid() || !ENTITY::DOES_ENTITY_EXIST(p) || p == activeLocalPed()) {
-        clearProp(p);
+void HeldThing::sync(Entity p, uint8_t slot, uint64_t want, bool hasGrip, Vec3 at, Vec3 turned, uint32_t now) {
+    if (!want || !p.valid() || !ENTITY::DOES_ENTITY_EXIST(p) || p == activeLocalPed()) return clear(p);
+    const bool have = ent.valid() && ENTITY::DOES_ENTITY_EXIST(ent);
+    if (have && model == want) {
+        if (hasGrip && (!gripped || length(at - grip) > 0.006f || length(turned - rot) > 0.08f)) attach(p, slot, hasGrip, at, turned);
         return;
     }
-    if (propEnt_.valid() && ENTITY::DOES_ENTITY_EXIST(propEnt_)) {
-        if (propEntModel_ == propModel && propSlot_ == propSlot) {
-            if (a.hasGrip && (!gripped_ || length(a.grip - grip_) > 0.006f || length(a.gripRot - gripRot_) > 0.08f)) attachProp(p, a);
-            return;
-        }
-        clearProp(p);
-    } else if (propEnt_.valid()) {
-        propEnt_ = {};
-        propEntModel_ = 0;
-    }
-    if (prewarmModel64(propModel, now) != WarmState::Ready) return;
-    HMODULE h = GetModuleHandleW(L"LuzHook.dll");
-    using BeginObjFn = uint32_t (*)(uint64_t, Vector3);
-    using PollFn = int (*)(uint32_t, Entity*);
-    auto beginFn = h ? reinterpret_cast<BeginObjFn>(GetProcAddress(h, "beginSpawnObject")) : nullptr;
-    auto pollFn = h ? reinterpret_cast<PollFn>(GetProcAddress(h, "pollSpawn")) : nullptr;
-    Entity spawned{};
+    if (!have) ent = {}, model = 0;
+    // The old thing stays in the hand until the new one is there: a bottle that gets opened is another model.
+    if (prewarmModel64(want, now) != WarmState::Ready) return;
+    auto begin = hook<uint32_t (*)(uint64_t, Vector3)>("beginSpawnObject");
+    auto poll = hook<int (*)(uint32_t, Entity*)>("pollSpawn");
+    Entity made{};
     const Vector3 pos = ENTITY::GET_ENTITY_COORDS(p, FALSE);
-    if (beginFn && pollFn) {
-        if (propTask_ != 0 && propTaskModel_ != propModel) {
-            if (auto cancelFn = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(h, "cancelSpawn"))) cancelFn(propTask_);
-            propTask_ = 0;
-            propTaskModel_ = 0;
+    if (begin && poll) {
+        if (task && taskModel != want) {
+            if (auto cancel = hook<void (*)(uint32_t)>("cancelSpawn")) cancel(task);
+            task = 0;
+            taskModel = 0;
         }
-        if (propTask_ == 0) {
-            propTask_ = beginFn(propModel, pos);
-            propTaskModel_ = propTask_ != 0 ? propModel : 0;
+        if (!task) {
+            task = begin(want, pos);
+            taskModel = task ? want : 0;
             return;
         }
-        const int st = pollFn(propTask_, &spawned);
+        const int st = poll(task, &made);
         if (st == 0) return;
-        propTask_ = 0;
-        propTaskModel_ = 0;
-        if (st < 0 || !spawned.valid()) return;
-    } else if (!spawnObject(propModel, pos, &spawned) || !spawned.valid()) {
+        task = 0;
+        taskModel = 0;
+        if (st < 0 || !made.valid()) return;
+    } else if (!spawnObject(want, pos, &made) || !made.valid()) {
         return;
     }
-    const int boneIdx = resolveHandBoneIndex(p, propSlot);
-    if (boneIdx < 0 || !nativeExists(kAttachEntityToEntity)) {
-        deleteEntity(spawned);
+    if (resolveHandBoneIndex(p, slot) < 0 || !nativeExists(kAttachEntityToEntity)) {
+        deleteEntity(made);
         return;
     }
-    if (nativeExists(kSetEntityCollision)) ENTITY::SET_ENTITY_COLLISION(spawned, FALSE, FALSE, FALSE);
-    ENTITY::SET_ENTITY_INVINCIBLE(spawned, TRUE);
-    propEnt_ = spawned;
-    attachProp(p, a);
-    propEntModel_ = propModel;
-    propSlot_ = propSlot;
+    if (nativeExists(kSetEntityCollision)) ENTITY::SET_ENTITY_COLLISION(made, FALSE, FALSE, FALSE);
+    ENTITY::SET_ENTITY_INVINCIBLE(made, TRUE);
+    clear(p);
+    ent = made;
+    model = want;
+    attach(p, slot, hasGrip, at, turned);
+}
+
+void GesturePlayer::syncProps(Entity p, const Animation& a, uint32_t now) {
+    if (a.propSlot == 2) {
+        hands_[0].clear(p);
+        hands_[1].sync(p, 2, a.propModel, a.hasGrip, a.grip, a.gripRot, now);
+    } else {
+        hands_[0].sync(p, a.propSlot ? a.propSlot : 1, a.propModel, a.hasGrip, a.grip, a.gripRot, now);
+        hands_[1].sync(p, 2, a.offModel, a.offHasGrip, a.offGrip, a.offRot, now);
+    }
+}
+
+void GesturePlayer::moveHands(Entity p, const Animation& a, uint32_t now) {
+    if (!a.reach) {
+        reachAt_[0] = reachAt_[1] = 0;
+        return;
+    }
+    const float h = ENTITY::GET_ENTITY_HEADING(p);
+    const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
+    for (int i = 0; i < 2; ++i) {
+        if (!(a.reach & (1 << i))) {
+            reachAt_[i] = 0;
+            continue;
+        }
+        const Vec3 want = i ? a.reachLeft : a.reachRight;
+        const float dt = reachAt_[i] ? std::clamp(timeDiff(now, reachAt_[i]) / 1000.f, 0.f, 0.1f) : 1.f;
+        reach_[i] = reach_[i] + (want - reach_[i]) * std::min(1.f, dt * 14.f);
+        reachAt_[i] = now ? now : 1u;
+        const Vec3 l = reach_[i];
+        Vec3 to = body + Vec3{l.x * std::cos(h) - l.y * std::sin(h), l.x * std::sin(h) + l.y * std::cos(h), l.z};
+        // The arm stops short of what it is told: as much further.
+        Vec3 hand;
+        if (bonePos(p, i ? static_cast<int>(0xA49BBD43u) : kBoneRightHand, hand)) {
+            Vec3 more = (to - hand) * 0.7f;
+            if (const float reach = length(more); reach > 0.25f) more = more * (0.25f / reach);
+            to = to + more;
+        }
+        PED::SET_PED_CAN_ARM_IK(p, TRUE);
+        PED::SET_IK_TARGET(p, i ? 3 : 4, Entity{}, -1, toGame(to), 0, 120, 250);
+    }
 }
 
 void GesturePlayer::stop(Entity p) {
-    clearProp(p);
+    if (active_.pose == Pose::Item && active_.propItem == kThrownBottle && active_.propModel && active_.propSlot == 1 && p.valid() &&
+        ENTITY::DOES_ENTITY_EXIST(p) && p != activeLocalPed())
+        hands_[0].release(p, nowMs());
+    for (auto& hand : hands_) hand.clear(p);
     if (started_ && p.valid() && ENTITY::DOES_ENTITY_EXIST(p) && p != activeLocalPed()) {
         if (active_.pose == Pose::Clip) TASK::STOP_ANIM_TASK(p, active_.key, active_.clip, -4.f);
         if (active_.pose == Pose::Hands) TASK::UPDATE_TASK_HANDS_UP_DURATION(p, 0);
@@ -388,30 +505,15 @@ void GesturePlayer::stop(Entity p) {
     *this = {};
 }
 
-namespace {
-int biteLogs_ = 0;
-
-// Something to eat, drink or smoke, by its name in the list of models.
-bool goesToMouth(uint64_t model) {
-    const std::string name = modelName(model);
-    for (const char* word : {"_eat_", "drink", "cigar", "smok", "joint", "blunt", "vape", "food", "coffee", "beer", "soda", "bottle", "_can_", "snack"})
-        if (name.find(word) != std::string::npos) return true;
-    return false;
-}
-}  // namespace
-
 bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& local, uint32_t now, Vec3 at) {
-    if (a.pose == Pose::Item && active_.pose == Pose::Item && started_ && a.propModel && a.propModel == active_.propModel &&
-        a.propSlot == active_.propSlot && a.model == active_.model) {
-        // The same thing in the hand, held in another way: a bite, a sip, a puff. Not taken away and made again.
-        if (a.key != active_.key) {
-            if (timeDiff(now, stateAt_) >= 1500) restKey_ = active_.key, restKnown_ = true;
-            stateAt_ = now;
-        }
+    if (active_.pose == Pose::Item && active_.propItem == kThrownBottle && active_.propModel && active_.propSlot == 1 &&
+        (a.propSlot != 1 || !a.propModel) && p != activeLocalPed())
+        hands_[0].release(p, now);  // out of the hand and not back in it: thrown
+    if (a.pose == Pose::Item && active_.pose == Pose::Item && started_ && a.model == active_.model && a.targetId == active_.targetId) {
+        // Still something in the hands: what is new there comes, what stays is not made again.
         active_ = a;
     } else if (a.serial != active_.serial || !samePose(a, active_)) {
         stop(p);
-        stateAt_ = now;
         active_ = a;
         requestedAt_ = now;
     }
@@ -441,32 +543,8 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
             faceTarget(p, a, local);
             renewed_ = now;
         }
-        syncProp(p, a, now);
-        // No call of the game plays the bite on somebody else: the hand goes to the mouth.
-        if (a.pose == Pose::Item && restKnown_ && a.key != restKey_ && timeDiff(now, stateAt_) < 3000 && propEnt_.valid()) {
-            if (mouthModel_ != a.propModel) mouthModel_ = a.propModel, toMouth_ = goesToMouth(a.propModel);
-            if (toMouth_) {
-                const float h = ENTITY::GET_ENTITY_HEADING(p);
-                const Vec3 body = fromGame(ENTITY::GET_ENTITY_COORDS(p, FALSE));
-                Vec3 head;
-                const bool known = bonePos(p, kBoneHead, head) && length(head - body) < 1.3f;
-                Vec3 mouth = (known ? head : body + Vec3{0.f, 0.f, 0.65f}) + Vec3{-std::sin(h) * 0.13f, std::cos(h) * 0.13f, -0.05f};
-                // The arm stops short, and it is the food that has to arrive, not the wrist: as much further.
-                Vec3 more = (mouth - fromGame(ENTITY::GET_ENTITY_COORDS(propEnt_, FALSE))) * 0.6f;
-                if (const float reach = length(more); reach > 0.25f) more = more * (0.25f / reach);
-                mouth = mouth + more;
-                PED::SET_PED_CAN_ARM_IK(p, TRUE);
-                PED::SET_IK_TARGET(p, a.propSlot == 2 ? 3 : 4, Entity{}, -1, toGame(mouth), 0, 250, 300);
-                if (biteLogs_ < 6 && stateAt_ != bittenAt_) {
-                    ++biteLogs_;
-                    char b[128];
-                    std::snprintf(b, sizeof(b), "LuzLink: pose item: hand to the mouth (state %08X, rest %08X, head %s)", a.key, restKey_,
-                                  known ? "found" : "guessed");
-                    shareLog(b);
-                }
-                bittenAt_ = stateAt_;
-            }
-        }
+        syncProps(p, a, now);
+        if (a.pose == Pose::Item) moveHands(p, a, now);
         if (!verified_ && timeDiff(now, startedAt_) >= 500) {
             verified_ = true;
             if (a.pose == Pose::Scenario) {
@@ -546,7 +624,7 @@ bool GesturePlayer::apply(Entity p, const Animation& a, const GestureReader& loc
     }
     default: return false;
     }
-    syncProp(p, a, now);
+    syncProps(p, a, now);
     renewed_ = now;
     startedAt_ = now;
     verified_ = false;

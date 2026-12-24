@@ -18,6 +18,8 @@ struct GestureReader {
     uint32_t lastReadMs = 0;
     Animation cachedAnim{};
     Entity cachedLocalObject{};
+    uint8_t raised = 0;
+    void readHands(Entity p, Animation& a);
 
     void load(const std::wstring& ini);
     bool handsActive(uint32_t now) const;
@@ -28,28 +30,41 @@ struct GestureReader {
     bool known(const Animation& a) const;
 };
 
+// The empty bottle one throws away: for the game a weapon for that moment. Shown as a held thing that then flies.
+inline constexpr uint32_t kThrownBottle = 0x7834603Fu;
+void tickThrown(uint32_t now);  // things thrown by the figure, taken away after a while
+
+// What a figure holds in one hand.
+struct HeldThing {
+    uint32_t task = 0;
+    uint64_t taskModel = 0, model = 0;
+    Entity ent{};
+    Vec3 grip{}, rot{};
+    bool gripped = false;
+    void clear(Entity ped);
+    void release(Entity ped, uint32_t now);  // thrown
+    void sync(Entity ped, uint8_t slot, uint64_t want, bool hasGrip, Vec3 at, Vec3 turned, uint32_t now);
+private:
+    void attach(Entity ped, uint8_t slot, bool hasGrip, Vec3 at, Vec3 turned);
+};
+
 // Owned by the puppet, stopped before the body is handed back to the player.
 class GesturePlayer {
 public:
-    Entity prop() const { return propEnt_; }  // what the figure holds
+    Entity prop(int slot = 0) const {  // what the figure holds: 1 right, 2 left, 0 whichever
+        return slot == 2 || (!slot && !hands_[0].ent.valid()) ? hands_[1].ent : hands_[0].ent;
+    }
 private:
     Animation active_{};
     uint32_t requestedAt_ = 0, renewed_ = 0, startedAt_ = 0, loggedFailSerial_ = 0;
-    uint32_t stateAt_ = 0, restKey_ = 0, bittenAt_ = 0;
-    bool restKnown_ = false, toMouth_ = false;
-    uint64_t mouthModel_ = 0;
     bool requested_ = false, started_ = false, verified_ = false;
-    uint32_t propTask_ = 0;
-    uint64_t propTaskModel_ = 0, propEntModel_ = 0;
-    uint8_t propSlot_ = 0;
-    Entity propEnt_{};
+    HeldThing hands_[2];  // right, left
+    Vec3 reach_[2]{};
+    uint32_t reachAt_[2]{};
     int phoneTries_ = 0;
     bool faceTarget(Entity p, const Animation& a, const GestureReader& local) const;
-    void clearProp(Entity p);
-    void syncProp(Entity p, const Animation& a, uint32_t now);
-    void attachProp(Entity p, const Animation& a);
-    Vec3 grip_{}, gripRot_{};
-    bool gripped_ = false;
+    void syncProps(Entity p, const Animation& a, uint32_t now);
+    void moveHands(Entity p, const Animation& a, uint32_t now);
 public:
     void stop(Entity ped);
     bool apply(Entity ped, const Animation& a, const GestureReader& local, uint32_t now, Vec3 at);

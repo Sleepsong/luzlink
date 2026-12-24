@@ -263,7 +263,7 @@ public:
     const std::string& adoptNote() const { return adoptNote_; }
     std::string takeLaterNote() { std::string n; n.swap(laterNote_); return n; }  // where it is now (its car's position while it sits in one)
     Entity ped() const { return ped_; }
-    Entity heldProp() const { return poses_.prop(); }
+    Entity heldProp(int slot = 0) const { return poses_.prop(slot); }
     // When the figure was last pulled off its seat by this game, 0 never, and out of which car.
     uint32_t pulledAt() const { return pulledAt_; }
     Entity pulledFrom() const { return pulledFrom_; }

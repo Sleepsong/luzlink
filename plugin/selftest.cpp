@@ -212,6 +212,7 @@ struct SelfTest::Impl {
     float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
     float tookGrip = 9.f;
+    Entity firstPack{};
     int heDrags = 0, heDragged = 0, meDragged = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
     std::string trace, lastSeen;
@@ -360,6 +361,8 @@ struct SelfTest::Impl {
                                  other->pose.hasGrip = true;  // measured in the player's hand, 2026-12-23
                                  other->pose.grip = {0.084f, 0.053f, -0.052f};
                                  other->pose.gripRot = {-0.963f, 0.846f, -1.146f};
+                                 other->pose.reach = bite ? 1 : 0;  // the hand before the mouth
+                                 other->pose.reachRight = {0.08f, 0.3f, 0.52f};
                              }
                              if (t > 4000 && step == 0 && there(g.testProp())) {
                                  step = 1;
@@ -377,6 +380,43 @@ struct SelfTest::Impl {
                              if (t < 12500) return Verdict::Running;
                              note = say("hand to head: %.2f m holding, %.2f m biting; apple %.3f m off its place", restHand, biteHand, tookGrip);
                              return tookGrip < 0.015f && biteHand < 0.34f && biteHand < restHand - 0.1f ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"pack: a pack in the left hand, a bottle taken out of it, drunk and thrown", 26000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             Animation& p = other->pose;  // as seen on 2026-12-24
+                             constexpr uint64_t kPack = 0x22CABB3E8390326Eull, kBottle = 0x2A96DD16C7BC27D2ull, kOpened = 0x9235C66727DBCF02ull;
+                             if (t < 24000) {
+                                 p.pose = Pose::Item;
+                                 p.propModel = t < 5000 || t >= 19000 ? kPack : t < 9000 ? kBottle : kOpened;
+                                 p.propSlot = t < 5000 || t >= 19000 ? 2 : 1;
+                                 p.offModel = p.propSlot == 1 ? kPack : 0;
+                                 if (t > 3500 && t < 6000) p.reach = 3, p.reachRight = {-0.05f, 0.32f, 0.08f}, p.reachLeft = {-0.12f, 0.3f, 0.05f};
+                                 if (t > 10000 && t < 14000) p.reach = 1, p.reachRight = {0.08f, 0.3f, 0.52f};
+                                 if (t > 17000 && t < 19000) {
+                                     p.propItem = game::kThrownBottle;
+                                     p.reach = 1;
+                                     p.reachRight = {0.3f, t < 18500 ? -0.1f : 0.5f, 0.5f};
+                                 }
+                             }
+                             const Entity left = g.testProp(2), right = g.testProp(1);
+                             if (t > 4000 && t < 4900 && there(left)) firstPack = left;
+                             if (t > 7000 && t < 18500) {
+                                 ++samples;
+                                 if (there(left) && left == firstPack) ++lowSamples;
+                             }
+                             if (t > 7500 && t < 8800 && there(right)) step |= 1;
+                             if (t > 9000 && t < 10500 && !there(right)) ++unknown;
+                             if (t > 11500 && t < 14000) biteHand = std::min(biteHand, handToHead(f));
+                             if (t > 20000 && !there(right) && there(left) && left == firstPack) step |= 2;
+                             (void)now;
+                             if (t < 25000) return Verdict::Running;
+                             note = say("the same pack held in %d of %d looks, bottle %d, hand empty while it is opened in %d looks, hand to head %.2f m, "
+                                        "after the throw the pack only: %d",
+                                        lowSamples, samples, step & 1, unknown, biteHand, step >> 1 & 1);
+                             return samples && lowSamples == samples && step == 3 && biteHand < 0.4f ? Verdict::Pass : Verdict::Fail;
                          }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {

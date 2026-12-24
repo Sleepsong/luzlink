@@ -1100,10 +1100,30 @@ static void testAnimations() {
     gripped.hasGrip = true;
     gripped.grip = {0.084f, 0.053f, -0.052f};
     gripped.gripRot = {-0.963f, 3.1416f, -1.146f};
+    Animation both = gripped;
+    both.offModel = 0x1122334455667788ull;
+    both.offHasGrip = true;
+    both.offGrip = {0.01f, -0.02f, 0.03f};
+    both.reach = 3;
+    both.reachRight = {0.1f, 0.25f, 0.6f};
+    both.reachLeft = {-0.2f, 0.3f, 0.05f};
+    CHECK(readAnimation(animationPacket(both, true), back, true) && back.offModel == both.offModel && back.reach == 3 &&
+          length(back.reachRight - both.reachRight) < 0.001f && length(back.reachLeft - both.reachLeft) < 0.001f &&
+          length(back.offGrip - both.offGrip) < 0.001f && samePose(back, both) && !samePose(back, gripped));
+    {
+        AnimationSender hands;
+        Animation h = both;
+        CHECK(hands.sample(h, 1000) == Update::Edge);
+        CHECK(hands.sample(h, 1100) == Update::Quiet);
+        h.reachRight.z += 0.1f;
+        CHECK(hands.sample(h, 1130) == Update::Refresh);
+        h.reachRight.z += 0.1f;
+        CHECK(hands.sample(h, 1150) == Update::Quiet);
+    }
     CHECK(readAnimation(animationPacket(gripped, false), back, false) && back.hasGrip && length(back.grip - gripped.grip) < 0.001f &&
           length(back.gripRot - gripped.gripRot) < 0.001f && samePose(back, heldProp));
     Animation smokeScenario{140, 9, Pose::Scenario, 0x99887766u, 0, 0, {1.f, 2.f, 3.f}, 0, 0, 0xAABBCCDDEEFF0011ull, 0, 2};
-    for (const auto& state : {object, start, refresh, stop, heldProp, gripped, smokeScenario,
+    for (const auto& state : {object, start, refresh, stop, heldProp, gripped, both, smokeScenario,
                               Animation{110, 4, Pose::Scenario, 12},
                               Animation{120, 5, Pose::Door}, Animation{130, 6, Pose::Phone, 3}, a}) {
         for (bool reliable : {false, true}) {

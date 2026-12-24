@@ -18,6 +18,12 @@ const char* poseName(Pose p, bool german) {
 bool validAnimation(const Animation& a) {
     if (!a.serial || a.pose >= Pose::Count) return false;
     if (a.propSlot > 3) return false;
+    if (a.offModel && (!a.propModel || a.propSlot != 1)) return false;
+    if (a.reach > 3 || (a.reach && (a.pose != Pose::Item || !(a.propModel || a.propItem || a.propSlot)))) return false;
+    for (const Vec3& v : {a.reachRight, a.reachLeft})
+        if (!(length(v) <= 2.f)) return false;
+    if (a.offHasGrip && (!(length(a.offGrip) <= 1.f) || !(std::fabs(a.offRot.x) <= 3.2f && std::fabs(a.offRot.y) <= 3.2f && std::fabs(a.offRot.z) <= 3.2f)))
+        return false;
     if (a.hasGrip) {
         if (!a.propModel) return false;
         for (float v : {a.grip.x, a.grip.y, a.grip.z})
@@ -41,7 +47,7 @@ bool validAnimation(const Animation& a) {
 
 bool samePose(const Animation& a, const Animation& b) {
     return a.pose == b.pose && a.key == b.key && a.clip == b.clip && a.model == b.model && a.targetId == b.targetId &&
-           a.propModel == b.propModel && a.propItem == b.propItem && a.propSlot == b.propSlot &&
+           a.propModel == b.propModel && a.propItem == b.propItem && a.propSlot == b.propSlot && a.offModel == b.offModel &&
            length(a.point - b.point) < 0.5f;
 }
 
@@ -65,17 +71,25 @@ std::vector<uint8_t> animationPacket(const Animation& a, bool reliable) {
         w.u64(a.propModel);
         w.u32(a.propItem);
         w.u8(a.propSlot);
-        if (a.hasGrip)
-            for (float v : {a.grip.x, a.grip.y, a.grip.z, a.gripRot.x, a.gripRot.y, a.gripRot.z})
-                w.i16(static_cast<int16_t>(std::lround(v * 10000)));
+        // What else there is to say about the hands: only with a byte that names it.
+        const uint8_t more = static_cast<uint8_t>((a.hasGrip ? 1 : 0) | (a.offModel ? 2 : 0) | (a.offModel && a.offHasGrip ? 4 : 0) | (a.reach & 3) << 3);
+        const auto put = [&w](Vec3 v) {
+            for (float f : {v.x, v.y, v.z}) w.i16(static_cast<int16_t>(std::lround(f * 10000)));
+        };
+        if (more) w.u8(more);
+        if (more & 1) put(a.grip), put(a.gripRot);
+        if (more & 2) w.u64(a.offModel);
+        if (more & 4) put(a.offGrip), put(a.offRot);
+        if (more & 8) put(a.reachRight);
+        if (more & 16) put(a.reachLeft);
     }
     return w.bytes();
 }
 
 bool readAnimation(const std::vector<uint8_t>& bytes, Animation& out, bool reliable) {
     const size_t baseLen = reliable ? 42u : 40u;
-    const size_t extLen = baseLen + 13u, gripLen = extLen + 12u;
-    if (bytes.size() != baseLen && bytes.size() != extLen && bytes.size() != gripLen) return false;
+    const size_t extLen = baseLen + 13u;
+    if (bytes.size() != baseLen && bytes.size() < extLen) return false;
     Reader r(bytes.data(), bytes.size());
     if (reliable && (r.u8() != static_cast<uint8_t>(Msg::Event) || r.u8() != static_cast<uint8_t>(Ev::Animation))) return false;
     if (r.u8() != static_cast<uint8_t>(Msg::Animation)) return false;
@@ -94,9 +108,20 @@ bool readAnimation(const std::vector<uint8_t>& bytes, Animation& out, bool relia
         a.propItem = r.u32();
         a.propSlot = r.u8();
         if (!a.propModel && !a.propItem && !a.propSlot) return false;
-        if (bytes.size() == gripLen) {
-            a.hasGrip = true;
-            for (float* v : {&a.grip.x, &a.grip.y, &a.grip.z, &a.gripRot.x, &a.gripRot.y, &a.gripRot.z}) *v = r.i16() / 10000.f;
+        if (bytes.size() > extLen) {
+            const uint8_t more = r.u8();
+            const auto get = [&r] {
+                Vec3 v;
+                for (float* f : {&v.x, &v.y, &v.z}) *f = r.i16() / 10000.f;
+                return v;
+            };
+            if (!more || more > 31 || ((more & 4) && !(more & 2))) return false;
+            if (more & 1) a.hasGrip = true, a.grip = get(), a.gripRot = get();
+            if (more & 2) a.offModel = r.u64();
+            if (more & 4) a.offHasGrip = true, a.offGrip = get(), a.offRot = get();
+            a.reach = static_cast<uint8_t>(more >> 3 & 3);
+            if (more & 8) a.reachRight = get();
+            if (more & 16) a.reachLeft = get();
         }
     }
     if (!r.ok() || r.left() || !validAnimation(a)) return false;
@@ -107,7 +132,12 @@ bool readAnimation(const std::vector<uint8_t>& bytes, Animation& out, bool relia
 Update AnimationSender::sample(Animation& a, uint32_t now) {
     const bool edge = !samePose(a, last_);
     const bool wantRefresh = force_ && a.pose != Pose::Off;
-    if (!edge && !wantRefresh &&
+    // A hand on its way somewhere is told as it goes.
+    const bool moved = a.reach != last_.reach || ((a.reach & 1) && length(a.reachRight - last_.reachRight) > 0.03f) ||
+                       ((a.reach & 2) && length(a.reachLeft - last_.reachLeft) > 0.03f);
+    if (!edge && moved && a.pose == Pose::Item && timeDiff(now, last_.timeMs) >= 60) {
+        // goes out below
+    } else if (!edge && !wantRefresh &&
         (a.pose == Pose::Off || timeDiff(now, last_.timeMs) < static_cast<int32_t>(kRefreshMs)))
         return Update::Quiet;
     a.timeMs = now;

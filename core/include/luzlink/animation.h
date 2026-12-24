@@ -21,6 +21,13 @@ struct Animation {
     uint8_t propSlot = 0;       // 0=none, 1=right hand, 2=left hand, 3=both/interaction
     bool hasGrip = false;       // how the thing lies in the hand: from the hand's bone, in the bone's own directions
     Vec3 grip{}, gripRot{};     // metres; radians, turned Z X Y
+    // With something in each hand the one above is in the right, this one in the left (a pack, a bottle taken out of it).
+    uint64_t offModel = 0;
+    bool offHasGrip = false;
+    Vec3 offGrip{}, offRot{};
+    // Where raised hands are: 1 the right, 2 the left. From the middle of the body: to its right, ahead, up.
+    uint8_t reach = 0;
+    Vec3 reachRight{}, reachLeft{};
 };
 
 constexpr uint32_t kRefreshMs = 400, kPoseTimeout = 1200;

@@ -502,7 +502,7 @@ bool LocalReader::readCombat(uint32_t now, CombatState& out) {
         cachedUnarmedHash_ = WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(me);
     }
     const uint32_t unarmed = cachedUnarmedHash_;
-    if (out.weapon == unarmed) out.weapon = 0;
+    if (out.weapon == unarmed || out.weapon == kThrownBottle) out.weapon = 0;  // the bottle goes as a held thing
     // Skip aim/reload spinlock natives completely while unarmed; when armed, use the two reliable GTA VI getters.
     bool aiming = false;
     bool reloading = false;
