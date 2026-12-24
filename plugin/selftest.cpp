@@ -214,7 +214,7 @@ struct SelfTest::Impl {
     float tookGrip = 9.f;
     int heDrags = 0, heDragged = 0, meDragged = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
-    std::string trace;
+    std::string trace, lastSeen;
     uint32_t stepAt = 0;
     Entity car{};
     NetId carId = 0;
@@ -629,36 +629,52 @@ struct SelfTest::Impl {
                              if (over && step == 1 && samples == 0) return note += "; you did not get in", Verdict::Skip;
                              return seat >= 0 && driver == f && samples < 5 ? Verdict::Pass : Verdict::Fail;
                          }});
-        tests.push_back({"wheel: he gets out, you may drive", 40000,
-                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
-                             const Entity me = game::activeLocalPed(), f = figure(g);
-                             if (!carId || !there(car)) return note = "no car", Verdict::Skip;
-                             const int seat = game::seatOf(me, car);
-                             if (step == 0) {  // both in, as after a ride
-                                 ride();
-                                 other->car = carId;
-                                 if (seat != 0) {
-                                     TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
-                                     PED::SET_PED_INTO_VEHICLE(me, car, 0);
+        static constexpr const char* kWheel[] = {"wheel1: he gets out, you may drive (never the exclusive driver)",
+                                                 "wheel2: he gets out, you may drive (as in the mod)",
+                                                 "wheel3: he gets out, you may drive (freed by naming you)"};
+        for (int i = 1; i <= 3; ++i)
+            tests.push_back({kWheel[i - 1], 40000, [this, i](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                                 const Entity me = game::activeLocalPed(), f = figure(g);
+                                 if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                                 const int seat = game::seatOf(me, car);
+                                 const int driver = [&] {
+                                     const Entity d = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1);
+                                     return !d.valid() ? 0 : d == me ? 1 : d == f ? 2 : 3;
+                                 }();
+                                 game::VehicleController::wheelTrial = i == 1 ? 1 : i == 2 ? 0 : 2;
+                                 if (step == 0) {  // both in, as after a ride
+                                     ride();
+                                     other->car = carId;
+                                     if (seat != 0 && t < 2500) {
+                                         TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                                         PED::SET_PED_INTO_VEHICLE(me, car, 0);
+                                     }
+                                     if (t < 3500) return Verdict::Running;
+                                     step = 1;
+                                     stepAt = now;
+                                     TASK::TASK_LEAVE_VEHICLE(me, car, 0, Entity{}, 0, 0);
                                  }
-                                 if (t < 3500) return Verdict::Running;
-                                 step = 1;
-                                 stepAt = now;
-                                 TASK::TASK_LEAVE_VEHICLE(me, car, 0, Entity{}, 0, 0);
-                             }
-                             if (step >= 1) stand(), other->car = 0;  // he is out of it
-                             if (step == 1) {
-                                 if (seat >= -1 || timeDiff(now, stepAt) < 4000) return Verdict::Running;
-                                 step = 2;
-                                 stepAt = now;
-                                 TASK::TASK_ENTER_VEHICLE(me, car, 10000, -1, 2.f, 1);
-                             }
-                             if (step == 2 && seat == -1) step = 3, stepAt = now;
-                             const bool over = t > 36000;
-                             if (!over && !(step == 3 && timeDiff(now, stepAt) > 2500)) return Verdict::Running;
-                             note = say("you in seat %d, he sits in it: %d", seat, VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) == f ? 1 : 0);
-                             return seat == -1 ? Verdict::Pass : Verdict::Fail;
-                         }});
+                                 stand(), other->car = 0;  // he is out of it
+                                 if (step == 1) {
+                                     if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) || timeDiff(now, stepAt) < 4000) return Verdict::Running;
+                                     step = 2;
+                                     stepAt = now;
+                                     samples = lowSamples = 0;
+                                     TASK::TASK_ENTER_VEHICLE(me, car, 10000, -1, 2.f, 1);
+                                 }
+                                 // What happens when: who is at the wheel (0 nobody, 1 you, 2 he, 3 another), and what you do.
+                                 const std::string is = say("wheel %d%s%s", driver, PED::IS_PED_GETTING_INTO_A_VEHICLE(me) ? " entering" : "",
+                                                            PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) ? " inside" : "");
+                                 if (is != lastSeen) {
+                                     lastSeen = is;
+                                     if (trace.size() < 380) trace += say(" [%.1f s: %s]", timeDiff(now, stepAt) / 1000.f, is.c_str());
+                                 }
+                                 if (timeDiff(now, stepAt) < 13000) return Verdict::Running;
+                                 other->car = carId;
+                                 game::VehicleController::wheelTrial = 0;
+                                 note = say("at the end wheel %d;", driver) + trace;
+                                 return driver == 1 ? Verdict::Pass : Verdict::Fail;
+                             }});
         (void)all;
     }
 
@@ -680,6 +696,7 @@ struct SelfTest::Impl {
         if (other) other->stop();
         other.reset();
         game::VehicleController::rideTrial = -1;
+        game::VehicleController::wheelTrial = 0;
         calmPolice(false);
         g.leave();
         if (there(car)) {
@@ -751,6 +768,7 @@ struct SelfTest::Impl {
             step = samples = lowSamples = unknown = 0;
             heDrags = heDragged = meDragged = 0;
             trace.clear();
+            lastSeen.clear();
             stepAt = 0;
             low = restHand = biteHand = 9.f;
             write("begin %s", test.name);

@@ -59,7 +59,7 @@ void VehicleController::soleDriver(Entity car, Entity driver, uint32_t now) {
 }
 
 void VehicleController::freeWheel() {
-    if (exists(soleCar_)) VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(soleCar_, Entity{}, 0);
+    if (exists(soleCar_)) VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(soleCar_, wheelTrial == 2 ? activeLocalPed() : Entity{}, 0);
     soleCar_ = {};
 }
 
@@ -271,7 +271,7 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     // button, as from a taxi. Not from the car's exclusive driver (self-test 2026-12-24: no help were SET_PED_CAN_BE_DRAGGED_OUT,
     // the seat preference and locked doors). Only while this player sits beside it: outside, being dragged out is how a press
     // at the driver's door is noticed, and once the partner has left the wheel this player may take it.
-    const bool besideNow = cfg_.passengerRedirect && exists(puppet) && validMe && !suspended && rideTrial == -1 && myCar.valid() &&
+    const bool besideNow = cfg_.passengerRedirect && exists(puppet) && validMe && !suspended && rideTrial == -1 && wheelTrial != 1 && myCar.valid() &&
                            localSeat >= 0 && sync_.swapPhase() == SwapPhase::Idle &&
                            VEHICLE::GET_PED_IN_VEHICLE_SEAT(myCar, kSeatDriver) == puppet;
     if (besideNow) soleDriver(myCar, puppet, now);
