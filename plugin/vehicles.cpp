@@ -262,12 +262,12 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
         }
         const bool riding = exists(rideCar_) && rideAt_ && timeDiff(now, rideAt_) < 1500;
         if (heldFigure_ != puppet || held_ != riding || (riding && timeDiff(now, heldAt_) >= 1000)) {
-            PED::SET_PED_CAN_BE_DRAGGED_OUT(puppet, riding ? FALSE : TRUE);
+            PED::SET_PED_CAN_BE_DRAGGED_OUT(puppet, riding && (rideTrial == -1 || rideTrial == 1) ? FALSE : TRUE);
             heldFigure_ = puppet;
             held_ = riding;
             heldAt_ = now;
         }
-        const bool dragging = riding && PED::IS_PED_JACKING(me) != FALSE && (beside || PED::GET_JACK_TARGET(me) == puppet);
+        const bool dragging = rideTrial == -1 && riding && PED::IS_PED_JACKING(me) != FALSE && (beside || PED::GET_JACK_TARGET(me) == puppet);
         const bool thrown = riding && !beside && pulledAt_ && timeDiff(now, pulledAt_) < 400 && pulledFrom_ == rideCar_;
         if ((dragging || thrown) && (!rideBackAt_ || timeDiff(now, rideBackAt_) >= 150)) {
             rideBackAt_ = now ? now : 1u;

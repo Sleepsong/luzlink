@@ -12,6 +12,7 @@
 
 #include "game.h"
 #include "ghost.h"
+#include "vehicles.h"
 #include "luzlink/animation.h"
 #include "luzlink/compat.h"
 #include "luzlink/events.h"
@@ -504,6 +505,48 @@ struct SelfTest::Impl {
                                         samples, unknown, game::seatOf(me, car));
                              return samples <= 2 && unknown <= 2 && lowSamples <= 4 && game::seatOf(me, car) >= 0 ? Verdict::Pass : Verdict::Fail;
                          }});
+        // Which way keeps the game from having the passenger throw the driver out: each for a few seconds.
+        static constexpr struct {
+            const char* name;
+            int flags;  // of the seat preference, -1 none
+        } kTrials[] = {{"trial0: a star, nothing against it", -1},
+                       {"trial1: a star, the figure cannot be dragged out", -1},
+                       {"trial2: a star, seat preference 0", 0},
+                       {"trial3: a star, seat preference 1", 1},
+                       {"trial4: a star, seat preference 4", 4}};
+        for (int i = 0; i < 5; ++i)
+            tests.push_back({kTrials[i].name, 14000, [this, i](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                                 const Entity me = game::activeLocalPed(), f = figure(g);
+                                 if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                                 ride();
+                                 const int seat = game::seatOf(me, car);
+                                 if (step == 0) {  // everything as it should be, then a moment of quiet
+                                     step = 1;
+                                     VehicleController::rideTrial = i;
+                                     TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                                     PED::SET_PED_INTO_VEHICLE(me, car, 0);
+                                     if (kTrials[i].flags >= 0) AITRANSPORT::_SET_PED_USE_TRANSPORT_SEAT_PREFERENCE(me, car, 0, kTrials[i].flags, 0);
+                                     return Verdict::Running;
+                                 }
+                                 if (t < 2000) return Verdict::Running;
+                                 if (step == 1) {
+                                     step = 2;
+                                     stepAt = now;
+                                     calmPolice(true);
+                                     PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, 1);
+                                 }
+                                 ++samples;
+                                 const bool drags = PED::IS_PED_JACKING(me) != FALSE;
+                                 if (drags) ++lowSamples;
+                                 if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) != f || seat != 0) ++unknown;
+                                 if (drags && step == 2) step = 3, trace = say(", first after %.1f s", timeDiff(now, stepAt) / 1000.f);
+                                 if (t < 9000) return Verdict::Running;
+                                 PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+                                 if (kTrials[i].flags >= 0) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
+                                 VehicleController::rideTrial = -1;
+                                 note = say("dragging in %d of %d looks%s, somebody out of the seat in %d", lowSamples, samples, trace.c_str(), unknown);
+                                 return lowSamples == 0 && unknown == 0 ? Verdict::Pass : Verdict::Fail;
+                             }});
         tests.push_back({"out: you get out again and stand", 15000,
                          [this](Ghost&, uint32_t now, uint32_t, std::string& note) {
                              const Entity me = game::activeLocalPed();
@@ -593,6 +636,8 @@ struct SelfTest::Impl {
         if (there(me)) PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
         if (other) other->stop();
         other.reset();
+        VehicleController::rideTrial = -1;
+        if (there(me)) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
         calmPolice(false);
         g.leave();
         if (there(car)) {

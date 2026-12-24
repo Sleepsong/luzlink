@@ -14,6 +14,7 @@ namespace luzlink::game {
 
 class VehicleController {
 public:
+    static inline int rideTrial = -1;  // self-test: which way of keeping a passenger seated is tried, -1 none
     using NotifyFn = std::function<void(const std::string& text, bool popup, int tone)>;
 
     struct Info {
