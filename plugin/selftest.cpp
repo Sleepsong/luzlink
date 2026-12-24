@@ -524,12 +524,21 @@ struct SelfTest::Impl {
                              if (!there(f)) return note = "the figure is gone", Verdict::Fail;
                              stand();
                              constexpr uint32_t kItem = 0x367DE062u, kHeld = 0x65D42F41u, kDrink = 0x950ADFC2u;
-                             static constexpr const char* kWays[] = {
-                                 "stranger, nothing", "stranger, keeps his task", "stranger, no ragdoll", "stranger, invincible",
-                                 "stranger, move blend ratio every tick", "stranger, desired heading every tick", "stranger, told to stand still before",
-                                 "stranger, told to stand still after 1 s", "stranger, told to walk after 1 s", "stranger, velocity after 1 s",
-                                 "stranger, unarmed again after 1 s", "stranger, never knocked off vehicles", "figure, as in the mod", "figure, no orders",
-                                 "figure, orders again after 1 s", "figure, no orders, drinks"};
+                             // PROP: 0 no bottle anywhere, 1 its models only loaded, 2 a bottle lies beside him.
+                             struct Way {
+                                 const char* name;
+                                 int who, prop;  // 0 the figure, 1 the stranger
+                                 int order;      // what LuzLink does to the figure, tried on the stranger
+                             };
+                             static constexpr Way kWays[] = {
+                                 {"stranger, no bottle anywhere", 1, 0, 0}, {"stranger, bottle models loaded", 1, 1, 0},
+                                 {"stranger, a bottle beside him", 1, 2, 0}, {"figure as in the mod, models loaded", 0, 1, 0},
+                                 {"figure as in the mod, a bottle beside him", 0, 2, 0}, {"figure without orders, a bottle beside him", 0, 2, 13},
+                                 {"stranger, keeps his task", 1, 2, 1}, {"stranger, no ragdoll", 1, 2, 2}, {"stranger, invincible", 1, 2, 3},
+                                 {"stranger, move blend ratio every tick", 1, 2, 4}, {"stranger, desired heading every tick", 1, 2, 5},
+                                 {"stranger, stand still after 1 s", 1, 2, 7}, {"stranger, walks after 1 s", 1, 2, 8},
+                                 {"stranger, never knocked off vehicles", 1, 2, 11}, {"figure without orders, then with", 0, 2, 14},
+                                 {"stranger, a bottle beside him, drinks", 1, 2, 16}, {"figure without orders, drinks", 0, 2, 15}};
                              constexpr int kCount = static_cast<int>(std::size(kWays));
                              if (step == 0) {
                                  step = 1;
@@ -553,48 +562,61 @@ struct SelfTest::Impl {
                                  note = say("%d of %d ways hold", hits, kCount);
                                  return Verdict::Pass;
                              }
-                             const Entity who = way < 12 ? stranger : f;
+                             const Entity who = kWays[way].who ? stranger : f;
+                             const int order = kWays[way].order;
+                             constexpr uint64_t kModels[] = {0x9235C66727DBCF02ull, 0x2A96DD16C7BC27D2ull};
+                             const bool drinks = order == 15 || order == 16;
                              if (!there(who)) return ++tryAt, Verdict::Running;
                              if (!tryBegun) {
                                  tryBegun = true;
                                  stepAt = now;
                                  subStep = 0;
-                                 PED::SET_PED_KEEP_TASK(stranger, way == 1);
-                                 PED::SET_PED_CAN_RAGDOLL(stranger, way != 2);
-                                 ENTITY::SET_ENTITY_INVINCIBLE(stranger, way == 3);
-                                 if (way == 6) TASK::TASK_STAND_STILL(who, 500);
-                                 if (way == 11) PED::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(who, 1);
-                                 game::Puppet::testPaused = way >= 13;
+                                 PED::SET_PED_KEEP_TASK(stranger, order == 1);
+                                 PED::SET_PED_CAN_RAGDOLL(stranger, order != 2);
+                                 ENTITY::SET_ENTITY_INVINCIBLE(stranger, order == 3);
+                                 if (order == 6) TASK::TASK_STAND_STILL(who, 500);
+                                 if (order == 11) PED::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(who, 1);
+                                 game::Puppet::testPaused = order >= 13 && order <= 15;
+                                 if (kWays[way].prop < 2 && there(bottle)) game::deleteEntity(bottle), bottle = {};
+                                 if (kWays[way].prop == 2) {
+                                     if (there(bottle)) game::deleteEntity(bottle);
+                                     bottle = {};
+                                     spawnObject(kModels[0], game::toGame(at(who) + Vec3{0.6f, 0.f, 0.f}), &bottle);
+                                 }
                              }
                              const int32_t since = timeDiff(now, stepAt);
-                             if (way == 4) TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(who, 0.f);
-                             if (way == 5) PED::SET_PED_DESIRED_HEADING(who, ENTITY::GET_ENTITY_HEADING(who));
-                             if (subStep == 0 && since > 300) {
+                             if (order == 4) TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(who, 0.f);
+                             if (order == 5) PED::SET_PED_DESIRED_HEADING(who, ENTITY::GET_ENTITY_HEADING(who));
+                             if (kWays[way].prop) for (const uint64_t m : kModels) game::prewarmModel64(m, now);
+                             if (subStep == 0 && since > 1200) {
                                  subStep = 1;
                                  alignas(16) static uint32_t block[128];
                                  std::fill(std::begin(block), std::end(block), 0u);
                                  block[1] = kHeld;
                                  block[15] = kItem;
-                                 trace = say("could %d, did %d", askItem(who, block, false), askItem(who, block, true));
+                                 const int can = askItem(who, block, false);
+                                 const int did = askItem(who, block, true);
+                                 trace = say("could %d, did %d, bottle %d", can, did, there(bottle) ? 1 : 0);
                              }
-                             if (subStep == 1 && since > 1500) {
+                             if (subStep == 1 && since > 2600) {
                                  subStep = 2;
                                  trace += TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION(who, FALSE) ? ", ran" : ", did not run";
-                                 if (way == 7) TASK::TASK_STAND_STILL(who, 500);
-                                 if (way == 8) TASK::TASK_GO_TO_COORD_ANY_MEANS(who, game::toGame(at(who) + Vec3{4.f, 0.f, 0.f}), 1.f, Entity{}, FALSE, 0, 0.f);
-                                 if (way == 9) ENTITY::SET_ENTITY_VELOCITY(who, Vector3{});
-                                 if (way == 10) WEAPON::SET_CURRENT_PED_WEAPON(who, WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(who), TRUE, 0, FALSE, FALSE, 0);
-                                 if (way == 14) game::Puppet::testPaused = false;
-                                 if (way == 15) TASK::_SET_ITEM_INTERACTION_STATE(who, kDrink, 0.f);
+                                 if (order == 7) TASK::TASK_STAND_STILL(who, 500);
+                                 if (order == 8) TASK::TASK_GO_TO_COORD_ANY_MEANS(who, game::toGame(at(who) + Vec3{4.f, 0.f, 0.f}), 1.f, Entity{}, FALSE, 0, 0.f);
+                                 if (order == 9) ENTITY::SET_ENTITY_VELOCITY(who, Vector3{});
+                                 if (order == 10) WEAPON::SET_CURRENT_PED_WEAPON(who, WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(who), TRUE, 0, FALSE, FALSE, 0);
+                                 if (order == 14) game::Puppet::testPaused = false;
+                                 if (drinks) TASK::_SET_ITEM_INTERACTION_STATE(who, kDrink, 0.f);
                              }
-                             if (way == 15 && subStep == 2 && TASK::GET_ITEM_INTERACTION_STATE(who) == static_cast<int>(kDrink)) ++samples;
-                             if (since < (way == 15 ? 12000 : 3200)) return Verdict::Running;
+                             if (drinks && subStep == 2 && TASK::GET_ITEM_INTERACTION_STATE(who) == static_cast<int>(kDrink)) ++samples;
+                             if (since < (drinks ? 13000 : 4200)) return Verdict::Running;
                              const bool runs = TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION(who, FALSE) != FALSE;
                              const Entity right = ENTITY::_GET_PED_RIGHT_HAND_ENTITY(who);
                              if (runs) ++hits;
-                             write("  %s %s: %s, at the end running %d, state %08X, right hand %016llX%s", runs ? "HOLDS" : "drops", kWays[way], trace.c_str(), runs ? 1 : 0,
+                             write("  %s %s: %s, at the end running %d, state %08X, right hand %016llX%s", runs ? "HOLDS" : "drops", kWays[way].name, trace.c_str(), runs ? 1 : 0,
                                    static_cast<unsigned>(TASK::GET_ITEM_INTERACTION_STATE(who)), there(right) ? static_cast<unsigned long long>(game::modelOf(right)) : 0ull,
-                                   way == 15 ? say(", drinking in %d looks", samples).c_str() : "");
+                                   drinks ? say(", drinking in %d looks", samples).c_str() : "");
+                             samples = 0;
                              TASK::CLEAR_PED_TASKS_IMMEDIATELY(who, FALSE, FALSE);
                              tryBegun = false;
                              ++tryAt;
