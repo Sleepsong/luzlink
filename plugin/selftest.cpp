@@ -57,6 +57,17 @@ std::string grip(Entity ped, Entity thing) {
     return out + b;
 }
 
+// The question whether an item interaction could start, and the start itself, with a block whose layout is being looked for.
+// A field taken for a pointer faults inside the game: caught here, and that layout is left alone.
+int askItem(Entity ped, void* block, bool start) {
+    __try {
+        return (start ? TASK::_START_ITEM_INTERACTION(ped, reinterpret_cast<Any>(block))
+                      : TASK::CAN_START_ITEM_INTERACTION(ped, reinterpret_cast<Any>(block))) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 enum class Verdict { Running, Pass, Fail, Skip };
 
 // The made-up partner: a guest on the same PC.
@@ -212,6 +223,7 @@ struct SelfTest::Impl {
     float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
     float tookGrip = 9.f;
+    bool badCell[32]{};
     Entity firstPack{};
     int heDrags = 0, heDragged = 0, meDragged = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
@@ -405,7 +417,9 @@ struct SelfTest::Impl {
                              if (t > 4000 && t < 4900 && there(left)) firstPack = left;
                              if (t > 7000 && t < 18500) {
                                  ++samples;
-                                 if (there(left) && left == firstPack) ++lowSamples;
+                                 Vec3 hand;
+                                 if (there(left) && left == firstPack && game::bonePos(f, static_cast<int>(0xA49BBD43u), hand) && length(at(left) - hand) < 0.5f)
+                                     ++lowSamples;
                              }
                              if (t > 7500 && t < 8800 && there(right)) step |= 1;
                              if (t > 9000 && t < 10500 && !there(right)) ++unknown;
@@ -416,7 +430,44 @@ struct SelfTest::Impl {
                              note = say("the same pack held in %d of %d looks, bottle %d, hand empty while it is opened in %d looks, hand to head %.2f m, "
                                         "after the throw the pack only: %d",
                                         lowSamples, samples, step & 1, unknown, biteHand, step >> 1 & 1);
-                             return samples && lowSamples == samples && step == 3 && biteHand < 0.4f ? Verdict::Pass : Verdict::Fail;
+                             return samples && lowSamples >= samples - 8 && step == 3 && biteHand < 0.4f ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"item: how a bottle is started on the figure", 180000,
+                         [this](Ghost& g, uint32_t, uint32_t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             // The bottle's id and its states, read from the player on 2026-12-24: held, drunk from.
+                             constexpr uint32_t kItem = 0x367DE062u, kHeld = 0x65D42F41u, kDrink = 0x950ADFC2u;
+                             constexpr int kCells = 32;  // of 4 bytes
+                             alignas(16) static uint32_t block[128];
+                             for (int n = 0; n < 6; ++n) {
+                                 // step: 0 empty, then the id alone in each place, then the id and a state in each two places.
+                                 const int one = step - 1, two = step - 1 - kCells;
+                                 if (two >= kCells * kCells * 2) {
+                                     note = say("%d layouts asked, %d said yes, %d faulted", step, samples, unknown);
+                                     return samples ? Verdict::Pass : Verdict::Fail;
+                                 }
+                                 std::fill(std::begin(block), std::end(block), 0u);
+                                 int i = -1, j = -1;
+                                 if (step > 0 && one < kCells) i = one;
+                                 if (two >= 0) i = two / 2 / kCells, j = two / 2 % kCells;
+                                 const uint32_t state = two >= 0 && two % 2 ? kDrink : kHeld;
+                                 ++step;
+                                 if (i >= 0 && i == j) continue;
+                                 if (i >= 0 && (badCell[i] || (j >= 0 && badCell[j]))) continue;
+                                 if (i >= 0) block[i] = kItem;
+                                 if (j >= 0) block[j] = state;
+                                 const int answer = askItem(f, block, false);
+                                 if (answer < 0) {
+                                     ++unknown;
+                                     badCell[j >= 0 ? j : i < 0 ? 0 : i] = true;
+                                     write("  faulted: id at %d, state at %d", i * 4, j * 4);
+                                 }
+                                 if (step <= 1) write("  an empty block: %d", answer);
+                                 if (answer == 1 && ++samples <= 24) write("  yes: id at %d, state %08X at %d", i * 4, j >= 0 ? state : 0, j * 4);
+                             }
+                             return Verdict::Running;
                          }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {

@@ -41,6 +41,7 @@ struct HeldThing {
     Entity ent{};
     Vec3 grip{}, rot{};
     bool gripped = false;
+    uint32_t checkedAt = 0;
     void clear(Entity ped);
     void release(Entity ped, uint32_t now);  // thrown
     void sync(Entity ped, uint8_t slot, uint64_t want, bool hasGrip, Vec3 at, Vec3 turned, uint32_t now);
@@ -59,7 +60,7 @@ private:
     uint32_t requestedAt_ = 0, renewed_ = 0, startedAt_ = 0, loggedFailSerial_ = 0;
     bool requested_ = false, started_ = false, verified_ = false;
     HeldThing hands_[2];  // right, left
-    Vec3 reach_[2]{};
+    Vec3 reach_[2]{}, short_[2]{};
     uint32_t reachAt_[2]{};
     int phoneTries_ = 0;
     bool faceTarget(Entity p, const Animation& a, const GestureReader& local) const;

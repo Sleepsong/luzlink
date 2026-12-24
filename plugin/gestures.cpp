@@ -261,7 +261,7 @@ Animation GestureReader::read(const PedState& ped) {
         } else if (itemAct) {
             a.pose = Pose::Item;
             a.key = ecs::canUsePedIntelligence(p) ? TASK::GET_ITEM_INTERACTION_STATE(p) : 0u;
-            itemId = TASK::GET_ITEM_INTERACTION_ITEM_ID(p, FALSE);
+            itemId = TASK::GET_ITEM_INTERACTION_ITEM_ID(p, TRUE);
         } else if (handModel != 0) {
             a.pose = Pose::Item;
         } else {
@@ -369,6 +369,7 @@ void HeldThing::clear(Entity p) {
         taskModel = 0;
     }
     if (ent.valid() && p != activeLocalPed() && ENTITY::DOES_ENTITY_EXIST(ent)) {
+        ENTITY::SET_ENTITY_VISIBLE(ent, FALSE);  // it may stay for a moment, and nobody is to see it fall
         if (nativeExists(kDetachEntity)) ENTITY::DETACH_ENTITY(ent, FALSE, FALSE);
         deleteEntity(ent);
     }
@@ -404,7 +405,28 @@ void HeldThing::sync(Entity p, uint8_t slot, uint64_t want, bool hasGrip, Vec3 a
     if (!want || !p.valid() || !ENTITY::DOES_ENTITY_EXIST(p) || p == activeLocalPed()) return clear(p);
     const bool have = ent.valid() && ENTITY::DOES_ENTITY_EXIST(ent);
     if (have && model == want) {
-        if (hasGrip && (!gripped || length(at - grip) > 0.006f || length(turned - rot) > 0.08f)) attach(p, slot, hasGrip, at, turned);
+        bool again = hasGrip && (!gripped || length(at - grip) > 0.006f || length(turned - rot) > 0.08f);
+        if (!checkedAt || timeDiff(now, checkedAt) >= 200) {
+            checkedAt = now ? now : 1u;
+            // Is it still in the hand? Some things the game lets go again.
+            Vec3 hand;
+            const bool tied = ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(ent, p) != FALSE;
+            const float away = bonePos(p, slot == 2 ? static_cast<int>(0xA49BBD43u) : kBoneRightHand, hand)
+                                   ? length(fromGame(ENTITY::GET_ENTITY_COORDS(ent, FALSE)) - hand) : 0.f;
+            if (!tied || away > 0.8f) {
+                again = true;
+                static int logs = 0;
+                if (logs < 12) {
+                    ++logs;
+                    char b[192];
+                    std::snprintf(b, sizeof(b), "LuzLink: held thing %016llX had left the %s hand (attached %d, %.2f m away): put back",
+                                  static_cast<unsigned long long>(model), slot == 2 ? "left" : "right", tied ? 1 : 0, away);
+                    shareLog(b);
+                }
+                if (nativeExists(kSetEntityCollision)) ENTITY::SET_ENTITY_COLLISION(ent, FALSE, FALSE, FALSE);
+            }
+        }
+        if (again) attach(p, slot, hasGrip, at, turned);
         return;
     }
     if (!have) ent = {}, model = 0;
@@ -473,12 +495,13 @@ void GesturePlayer::moveHands(Entity p, const Animation& a, uint32_t now) {
         reachAt_[i] = now ? now : 1u;
         const Vec3 l = reach_[i];
         Vec3 to = body + Vec3{l.x * std::cos(h) - l.y * std::sin(h), l.x * std::sin(h) + l.y * std::cos(h), l.z};
-        // The arm stops short of what it is told: as much further.
+        // The arm stops short of what it is told: it is told more, until the hand is there.
         Vec3 hand;
+        if (dt >= 1.f) short_[i] = {};
         if (bonePos(p, i ? static_cast<int>(0xA49BBD43u) : kBoneRightHand, hand)) {
-            Vec3 more = (to - hand) * 0.7f;
-            if (const float reach = length(more); reach > 0.25f) more = more * (0.25f / reach);
-            to = to + more;
+            short_[i] = short_[i] + (to - hand) * std::min(0.5f, dt * 5.f);
+            if (const float reach = length(short_[i]); reach > 0.4f) short_[i] = short_[i] * (0.4f / reach);
+            to = to + short_[i];
         }
         PED::SET_PED_CAN_ARM_IK(p, TRUE);
         PED::SET_IK_TARGET(p, i ? 3 : 4, Entity{}, -1, toGame(to), 0, 120, 250);
