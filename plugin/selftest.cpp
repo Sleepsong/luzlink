@@ -224,6 +224,33 @@ struct SelfTest::Impl {
     float restHand = 9.f, biteHand = 9.f;
     float tookGrip = 9.f;
     bool badCell[32]{};
+    // The search for what starts an item interaction so that it stays.
+    struct ItemTry {
+        int who;         // 0 the figure, 1 a stranger, 2 the player
+        int prop;        // byte where the bottle goes, -1 without
+        int cell;        // 4-byte place of one more value, -1 none
+        uint32_t value;
+        uint32_t holdMs;
+    };
+    std::vector<ItemTry> tries;
+    size_t tryAt = 0;
+    int hits = 0;
+    bool tryBegun = false, tryHit = false;
+    Entity stranger{}, bottle{};
+    void progress(int n) {  // after a crash the search goes on behind the one that did it
+        if (FILE* f = _wfsopen((dev + L"\\item-at.txt").c_str(), L"w", _SH_DENYNO)) {
+            std::fprintf(f, "%d", n);
+            std::fclose(f);
+        }
+    }
+    int progress() const {
+        int n = -1;
+        if (FILE* f = _wfsopen((dev + L"\\item-at.txt").c_str(), L"r", _SH_DENYNO)) {
+            if (std::fscanf(f, "%d", &n) != 1) n = -1;
+            std::fclose(f);
+        }
+        return n;
+    }
     Entity firstPack{};
     int heDrags = 0, heDragged = 0, meDragged = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
@@ -512,6 +539,89 @@ struct SelfTest::Impl {
                              if (t < 43000) return Verdict::Running;
                              note = say("running in %d looks, drinking in %d; hand to head %.2f m at rest, %.2f m drinking", lowSamples, unknown, restHand, biteHand);
                              return lowSamples > 20 && unknown > 20 ? Verdict::Pass : Verdict::Fail;
+                         }});
+        tests.push_back({"start: what makes an item interaction stay", 400000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity f = figure(g), me = game::activeLocalPed();
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             constexpr uint32_t kItem = 0x367DE062u, kHeld = 0x65D42F41u;
+                             constexpr uint64_t kOpened = 0x9235C66727DBCF02ull;
+                             if (step == 0) {
+                                 step = 1;
+                                 tries.clear();
+                                 hits = 0;
+                                 tryBegun = false;
+                                 for (int who : {1, 0, 2}) tries.push_back({who, -1, -1, 0, 2000});
+                                 for (int who : {1, 2})
+                                     for (int at : {16, 32, 64, 80}) tries.push_back({who, at, -1, 0, 1500});
+                                 for (int prop : {-1, 16, 32})
+                                     for (uint32_t value : {0xFFFFFFFFu, 1u, 0x3F800000u})
+                                         for (int c = 0; c < 32; ++c) {
+                                             if (c == 1 || c == 15 || (prop >= 0 && c * 4 >= prop && c * 4 < prop + 16)) continue;
+                                             tries.push_back({1, prop, c, value, 450});
+                                         }
+                                 const int last = progress();
+                                 tryAt = last >= 0 ? static_cast<size_t>(last) + 1 : 0;
+                                 if (last >= 0) write("  goes on after try %d, which ended the game", last);
+                                 const float h = ENTITY::GET_ENTITY_HEADING(me);
+                                 const Vec3 ahead = at(me) + Vec3{-std::sin(h) * 2.5f, std::cos(h) * 2.5f, 0.f};
+                                 spawnPed(game::kLeadB, game::toGame(ahead), h + 3.14f, &stranger);
+                                 spawnObject(kOpened, game::toGame(ahead + Vec3{0.6f, 0.f, 0.f}), &bottle);
+                                 if (there(stranger)) {
+                                     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(stranger, TRUE, TRUE);
+                                     ENTITY::SET_ENTITY_VISIBLE(stranger, TRUE);
+                                     ENTITY::SET_ENTITY_ALPHA(stranger, 255, FALSE);
+                                     PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(stranger, TRUE);
+                                 }
+                                 write("  stranger %d, bottle %d, %zu tries", there(stranger) ? 1 : 0, there(bottle) ? 1 : 0, tries.size());
+                             }
+                             if (t < 3000) return Verdict::Running;
+                             if (tryAt >= tries.size()) {
+                                 _wremove((dev + L"\\item-at.txt").c_str());
+                                 note = say("%zu tries, %d that stayed", tries.size(), hits);
+                                 return hits ? Verdict::Pass : Verdict::Fail;
+                             }
+                             const ItemTry& y = tries[tryAt];
+                             const Entity who = y.who == 0 ? f : y.who == 1 ? stranger : me;
+                             if (!there(who) || (y.prop >= 0 && !there(bottle))) return ++tryAt, Verdict::Running;
+                             alignas(16) static uint32_t block[128];
+                             if (!tryBegun) {
+                                 tryBegun = true;
+                                 tryHit = false;
+                                 stepAt = now;
+                                 std::fill(std::begin(block), std::end(block), 0u);
+                                 if (y.cell >= 0) block[y.cell] = y.value;
+                                 if (y.prop >= 0) std::memcpy(reinterpret_cast<uint8_t*>(block) + y.prop, &bottle, 16);
+                                 block[1] = kHeld;
+                                 block[15] = kItem;
+                                 progress(static_cast<int>(tryAt));
+                                 const int can = askItem(who, block, false);
+                                 const int did = can == 1 ? askItem(who, block, true) : -2;
+                                 if (y.cell < 0 || can != 1 || did != 1)
+                                     write("  try %zu (who %d, bottle at %d, %08X at %d): could %d, did %d", tryAt, y.who, y.prop, y.value, y.cell * 4, can, did);
+                                 return Verdict::Running;
+                             }
+                             const bool runs0 = TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION(who, FALSE) != FALSE;
+                             const bool runs1 = TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION(who, TRUE) != FALSE;
+                             const uint32_t state = static_cast<uint32_t>(TASK::GET_ITEM_INTERACTION_STATE(who));
+                             const uint32_t item = static_cast<uint32_t>(TASK::GET_ITEM_INTERACTION_ITEM_ID(who, TRUE));
+                             if (!tryHit && (runs0 || runs1 || state || item)) {
+                                 tryHit = true;
+                                 ++hits;
+                                 const Entity right = ENTITY::_GET_PED_RIGHT_HAND_ENTITY(who);
+                                 write("  STAYS: try %zu (who %d, bottle at %d, %08X at %d) after %.2f s: running %d %d, state %08X, item %08X, right hand %016llX", tryAt,
+                                       y.who, y.prop, y.value, y.cell * 4, timeDiff(now, stepAt) / 1000.f, runs0 ? 1 : 0, runs1 ? 1 : 0, state, item,
+                                       there(right) ? static_cast<unsigned long long>(game::modelOf(right)) : 0ull);
+                             }
+                             if (timeDiff(now, stepAt) < static_cast<int32_t>(tryHit ? 2500 : y.holdMs)) return Verdict::Running;
+                             if (tryHit) {
+                                 write("    after 2.5 s: running %d %d, state %08X", runs0 ? 1 : 0, runs1 ? 1 : 0, state);
+                                 TASK::CLEAR_PED_TASKS_IMMEDIATELY(who, FALSE, FALSE);
+                             }
+                             tryBegun = false;
+                             ++tryAt;
+                             return Verdict::Running;
                          }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
@@ -838,6 +948,10 @@ struct SelfTest::Impl {
             Entity gone = car;
             alignas(16) Entity ref = gone;
             ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&ref));
+        }
+        for (Entity* e : {&stranger, &bottle}) {
+            if (there(*e)) deleteEntity(*e);
+            *e = {};
         }
         car = {};
         carId = 0;
