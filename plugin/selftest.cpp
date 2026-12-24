@@ -469,6 +469,50 @@ struct SelfTest::Impl {
                              }
                              return Verdict::Running;
                          }});
+        tests.push_back({"drink: the figure takes a bottle and drinks, the game's own way", 60000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity f = figure(g);
+                             if (!there(f)) return note = "the figure is gone", Verdict::Fail;
+                             stand();
+                             constexpr uint32_t kItem = 0x367DE062u, kHeld = 0x65D42F41u, kDrink = 0x950ADFC2u;
+                             alignas(16) static uint32_t block[128];
+                             const auto start = [&](uint32_t state) {
+                                 std::fill(std::begin(block), std::end(block), 0u);
+                                 block[1] = state;   // found by asking, 2026-12-24
+                                 block[15] = kItem;
+                                 const int can = askItem(f, block, false);
+                                 const int did = can == 1 ? askItem(f, block, true) : -2;
+                                 write("  %.1f s: start with %08X: could %d, did %d", t / 1000.f, state, can, did);
+                             };
+                             // What the game says he does, whenever that changes.
+                             const uint32_t state = static_cast<uint32_t>(TASK::GET_ITEM_INTERACTION_STATE(f));
+                             const bool runs = TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION(f, FALSE) != FALSE;
+                             const Entity right = ENTITY::_GET_PED_RIGHT_HAND_ENTITY(f), left = ENTITY::_GET_PED_LEFT_HAND_ENTITY(f);
+                             const std::string is = say("state %08X, running %d, right %016llX, left %016llX", state, runs ? 1 : 0,
+                                                        there(right) ? static_cast<unsigned long long>(game::modelOf(right)) : 0ull,
+                                                        there(left) ? static_cast<unsigned long long>(game::modelOf(left)) : 0ull);
+                             if (is != lastSeen && samples < 60) {
+                                 ++samples;
+                                 lastSeen = is;
+                                 write("  %.1f s: %s", t / 1000.f, is.c_str());
+                             }
+                             if (runs) ++lowSamples;
+                             if (state == kDrink) ++unknown;
+                             const float d = handToHead(f);
+                             if (d >= 0.f && state == kDrink) biteHand = std::min(biteHand, d);
+                             if (d >= 0.f && state != kDrink) restHand = std::min(restHand, d);
+                             // 2 s: takes it. 8 s and 18 s: drinks. 28 s: away with it, and started once more, drinking at once.
+                             if (step == 0 && t > 2000) step = 1, start(kHeld);
+                             if (step == 1 && t > 8000) step = 2, TASK::_SET_ITEM_INTERACTION_STATE(f, kDrink, 0.f);
+                             if (step == 2 && t > 18000) step = 3, TASK::_SET_ITEM_INTERACTION_STATE(f, kDrink, 0.f);
+                             if (step == 3 && t > 28000) step = 4, TASK::CLEAR_PED_TASKS_IMMEDIATELY(f, FALSE, FALSE);
+                             if (step == 4 && t > 31000) step = 5, start(kDrink);
+                             if (step == 5 && t > 41000) step = 6, TASK::CLEAR_PED_TASKS_IMMEDIATELY(f, FALSE, FALSE);
+                             (void)now;
+                             if (t < 43000) return Verdict::Running;
+                             note = say("running in %d looks, drinking in %d; hand to head %.2f m at rest, %.2f m drinking", lowSamples, unknown, restHand, biteHand);
+                             return lowSamples > 20 && unknown > 20 ? Verdict::Pass : Verdict::Fail;
+                         }});
         tests.push_back({"car: the partner sits at the wheel of a shared car", 25000,
                          [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
                              if (step == 0) {
