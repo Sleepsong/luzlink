@@ -950,7 +950,7 @@ struct SelfTest::Impl {
             ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<uint64_t>(&ref));
         }
         for (Entity* e : {&stranger, &bottle}) {
-            if (there(*e)) deleteEntity(*e);
+            if (there(*e)) game::deleteEntity(*e);
             *e = {};
         }
         car = {};
