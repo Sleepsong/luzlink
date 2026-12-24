@@ -72,6 +72,12 @@ private:
     Entity seatCar_{};  // the partner drives it: this player goes into a passenger seat, now
     uint32_t seatFrom_ = 0;
     int seatTries_ = 0;
+    // This player as the partner's passenger: car, seat, when last so, and how often the game reached for the wheel.
+    Entity rideCar_{}, heldFigure_{};
+    int rideSeat_ = -2;
+    uint32_t rideAt_ = 0, heldAt_ = 0, rideBackAt_ = 0;
+    int rideBacks_ = 0;
+    bool held_ = false;
     uint32_t pulledAt_ = 0;
     Entity pulledFrom_{};
     int boardAim_ = -99, boardLogs_ = 0;

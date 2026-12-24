@@ -482,6 +482,28 @@ struct SelfTest::Impl {
                              note = say("moved 10 times, told %d times, last door %d", other->doorNews, other->lastDoor);
                              return other->doorNews >= 9 && other->doorNews <= 11 && other->lastDoor == 2 ? Verdict::Pass : Verdict::Fail;
                          }});
+        tests.push_back({"ride: a star while you sit beside the partner", 20000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity me = game::activeLocalPed(), f = figure(g);
+                             if (!carId || !there(car) || game::seatOf(me, car) < 0) {
+                                 if (step == 0) return note = "not in the car", Verdict::Skip;
+                             }
+                             ride();
+                             if (step == 0) {
+                                 step = 1;
+                                 calmPolice(true);
+                                 PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, 1);
+                             }
+                             if (PED::IS_PED_JACKING(me)) ++lowSamples;
+                             if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) != f) ++samples;
+                             if (game::seatOf(me, car) < 0) ++unknown;
+                             if (t < 12000) return Verdict::Running;
+                             PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
+                             calmPolice(false);
+                             note = say("dragging in %d looks, partner off the wheel in %d, you out of your seat in %d; now you in seat %d", lowSamples,
+                                        samples, unknown, game::seatOf(me, car));
+                             return samples <= 2 && unknown <= 2 && lowSamples <= 4 && game::seatOf(me, car) >= 0 ? Verdict::Pass : Verdict::Fail;
+                         }});
         tests.push_back({"out: you get out again and stand", 15000,
                          [this](Ghost&, uint32_t now, uint32_t, std::string& note) {
                              const Entity me = game::activeLocalPed();
@@ -533,6 +555,7 @@ struct SelfTest::Impl {
                              const Entity me = game::activeLocalPed(), f = figure(g);
                              const Entity driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1);
                              if (step == 0) {
+                                 if (game::seatOf(me, car) >= -1) return note = "you were in the car already", Verdict::Skip;
                                  if (driver != f && t < 6000) return Verdict::Running;
                                  step = 1;
                                  calmPolice(true);
@@ -628,7 +651,7 @@ struct SelfTest::Impl {
             if (!words.empty())
                 std::erase_if(tests, [&](const Test& t) {
                     const std::string name = std::string(t.name).substr(0, std::string(t.name).find(':'));
-                    return name != "join" && std::none_of(words.begin(), words.end(), [&](const std::string& w) { return name.find(w) != std::string::npos; });
+                    return name != "join" && std::none_of(words.begin(), words.end(), [&](const std::string& w) { return (' ' + name + ' ').find(' ' + w + ' ') != std::string::npos; });
                 });
             write("START: %zu tests, LuzLink of %s %s", tests.size(), __DATE__, __TIME__);
         }

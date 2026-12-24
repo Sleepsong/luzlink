@@ -250,6 +250,44 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     // Never throw the partner out of the car. With stars the game goes for the wheel by itself, and once it drags somebody
     // out it is too late: so into a passenger seat as soon as it reaches for the driver's door, and again until it is so.
     const bool partnerDrives = cfg_.passengerRedirect && exists(puppet) && validMe && !myCar.valid();
+    // Beside the partner, too: about a second after a star the game has the passenger throw the driver out, without any
+    // button (self-test 2026-12-24). The figure cannot be dragged out meanwhile; if it is all the same, everybody goes back.
+    // Outside the car it can be: that is how a press at the driver's door is noticed.
+    if (cfg_.passengerRedirect && exists(puppet) && validMe && !suspended) {
+        const bool beside = myCar.valid() && localSeat >= 0 && VEHICLE::GET_PED_IN_VEHICLE_SEAT(myCar, kSeatDriver) == puppet;
+        if (beside) {
+            rideCar_ = myCar;
+            rideSeat_ = localSeat;
+            rideAt_ = now ? now : 1u;
+        }
+        const bool riding = exists(rideCar_) && rideAt_ && timeDiff(now, rideAt_) < 1500;
+        if (heldFigure_ != puppet || held_ != riding || (riding && timeDiff(now, heldAt_) >= 1000)) {
+            PED::SET_PED_CAN_BE_DRAGGED_OUT(puppet, riding ? FALSE : TRUE);
+            heldFigure_ = puppet;
+            held_ = riding;
+            heldAt_ = now;
+        }
+        const bool dragging = riding && PED::IS_PED_JACKING(me) != FALSE && (beside || PED::GET_JACK_TARGET(me) == puppet);
+        const bool thrown = riding && !beside && pulledAt_ && timeDiff(now, pulledAt_) < 400 && pulledFrom_ == rideCar_;
+        if ((dragging || thrown) && (!rideBackAt_ || timeDiff(now, rideBackAt_) >= 150)) {
+            rideBackAt_ = now ? now : 1u;
+            pulledAt_ = 0;
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+            PED::SET_PED_INTO_VEHICLE(me, rideCar_, rideSeat_);
+            if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(rideCar_, kSeatDriver) != puppet) {
+                TASK::CLEAR_PED_TASKS_IMMEDIATELY(puppet, FALSE, FALSE);
+                PED::SET_PED_INTO_VEHICLE(puppet, rideCar_, kSeatDriver);
+            }
+            if (++rideBacks_ <= 12) {
+                char line[160];
+                std::snprintf(line, sizeof(line), "LuzLink: you stay beside the partner (%s): back in seat %d, time %d, stars %d",
+                              dragging ? "the game was dragging" : "the figure was out", rideSeat_, rideBacks_,
+                              PLAYER::GET_PLAYER_WANTED_LEVEL(me));
+                shareLog(line);
+            }
+            return;
+        }
+    }
     if (partnerDrives && !seatCar_.valid()) {
         const bool jacking = PED::IS_PED_JACKING(me) != FALSE && PED::GET_JACK_TARGET(me) == puppet;
         Entity toward = enteringNow ? PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE) : Entity{};
