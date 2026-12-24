@@ -1037,6 +1037,7 @@ Vec3 Puppet::position() const {
 void Puppet::apply(const PedState& told, const VehicleState* veh, PuppetMode mode, Entity local,
                    const Animation& pose, const GestureReader& gestures, Entity sharedCar,
                    const Description* vehDesc, bool waitSharedCar) {
+    if (testPaused && alive()) return;
     // Crouching is a way to hold oneself, not a way to move: it walks as before, only lower.
     PedState s = told;
     const bool lowWanted = told.move == Move::Duck && crouch_;

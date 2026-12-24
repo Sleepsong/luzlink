@@ -213,6 +213,7 @@ const char* modeName(PuppetMode m);
 
 class Puppet {
 public:
+    static inline bool testPaused = false;  // self-test: no orders to the figure for a while
     // Spawns the ped over a few ticks: ask again each tick while it says Pending (async_spawn.h).
     SpawnStep spawn(uint64_t model, Vec3 pos, float heading);
     bool spawning() const { return pedSpawn_.pending(); }
