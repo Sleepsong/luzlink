@@ -212,7 +212,7 @@ struct SelfTest::Impl {
     float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
     float tookGrip = 9.f;
-    int heDrags = 0, heDragged = 0, heAimsAtMe = 0, meDragged = 0, meAimsAtHim = 0;
+    int heDrags = 0, heDragged = 0, meDragged = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
     std::string trace;
     uint32_t stepAt = 0;
@@ -506,32 +506,40 @@ struct SelfTest::Impl {
                                         samples, unknown, game::seatOf(me, car));
                              return samples <= 2 && unknown <= 2 && lowSamples <= 4 && game::seatOf(me, car) >= 0 ? Verdict::Pass : Verdict::Fail;
                          }});
-        // Which way keeps the game from having the passenger throw the driver out: each for a few seconds.
-        static constexpr struct {
-            const char* name;
-            int flags;  // of the seat preference, -1 none
-        } kTrials[] = {{"trial0: a star, nothing against it", -1},
-                       {"trial1: a star, the figure cannot be dragged out", -1},
-                       {"trial2: a star, seat preference 0", 0},
-                       {"trial3: a star, seat preference 1", 1},
-                       {"trial4: a star, seat preference 4", 4}};
-        for (int i = 0; i < 5; ++i)
-            tests.push_back({kTrials[i].name, 14000, [this, i](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+        // Which way keeps the game from having the passenger throw the driver out: each for a few seconds. Tried before and no
+        // help (2026-12-24): SET_PED_CAN_BE_DRAGGED_OUT, the seat preference with 0, 1 and 4.
+        static constexpr const char* kTrials[] = {
+            "trial1: a star, he is the car's exclusive driver", "trial2: a star, his door is locked",
+            "trial3: a star, all doors locked from inside",     "trial4: a star, he is in your group",
+            "trial5: a star, exclusive driver and in your group"};
+        for (int i = 1; i <= 5; ++i)
+            tests.push_back({kTrials[i - 1], 14000, [this, i](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
                                  const Entity me = game::activeLocalPed(), f = figure(g);
-                                 if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                                 if (!carId || !there(car) || !there(f)) return note = "no car", Verdict::Skip;
                                  ride();
                                  const int seat = game::seatOf(me, car);
-                                 if (step == 0) {  // everything as it should be, then a moment of quiet
+                                 const auto apply = [&](bool on) {
+                                     if (i == 1 || i == 5) VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(car, on ? f : Entity{}, 0);
+                                     if (i == 2) VEHICLE::SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED(car, 0, on ? 2 : 1);
+                                     if (i == 3) VEHICLE::SET_VEHICLE_DOORS_LOCKED(car, on ? 4 : 1);
+                                     if (i == 4 || i == 5) {
+                                         const Entity group = PED::GET_PED_GROUP_INDEX(me);
+                                         if (on && group.valid()) PED::SET_PED_AS_GROUP_MEMBER(f, group);
+                                         if (on) trace += group.valid() ? ", group set" : ", you have no group";
+                                         if (!on) PED::REMOVE_PED_FROM_GROUP(f);
+                                     }
+                                 };
+                                 if (step == 0) {  // everybody seated, then a moment of quiet
                                      step = 1;
                                      game::VehicleController::rideTrial = i;
                                      TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
                                      PED::SET_PED_INTO_VEHICLE(me, car, 0);
-                                     if (kTrials[i].flags >= 0) AITRANSPORT::_SET_PED_USE_TRANSPORT_SEAT_PREFERENCE(me, car, 0, kTrials[i].flags, 0);
                                      return Verdict::Running;
                                  }
+                                 if (step == 1 && t > 1200) step = 2, apply(true);
                                  if (t < 2000) return Verdict::Running;
-                                 if (step == 1) {
-                                     step = 2;
+                                 if (step == 2) {
+                                     step = 3;
                                      stepAt = now;
                                      calmPolice(true);
                                      PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, 1);
@@ -539,22 +547,17 @@ struct SelfTest::Impl {
                                  ++samples;
                                  const bool drags = PED::IS_PED_JACKING(me) != FALSE;
                                  if (drags) ++lowSamples;
-                                 if (there(f)) {
-                                     // Who does what to whom, both ways.
-                                     if (PED::IS_PED_JACKING(f)) ++heDrags;
-                                     if (PED::IS_PED_BEING_JACKED(f)) ++heDragged;
-                                     if (PED::GET_JACK_TARGET(f) == me) ++heAimsAtMe;
-                                 }
+                                 if (PED::IS_PED_JACKING(f)) ++heDrags;
+                                 if (PED::IS_PED_BEING_JACKED(f)) ++heDragged;
                                  if (PED::IS_PED_BEING_JACKED(me)) ++meDragged;
-                                 if (PED::GET_JACK_TARGET(me) == f) ++meAimsAtHim;
                                  if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) != f || seat != 0) ++unknown;
-                                 if (drags && step == 2) step = 3, trace = say(", first after %.1f s", timeDiff(now, stepAt) / 1000.f);
+                                 if (drags && step == 3) step = 4, trace += say(", first after %.1f s", timeDiff(now, stepAt) / 1000.f);
                                  if (t < 9000) return Verdict::Running;
                                  PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
-                                 if (kTrials[i].flags >= 0) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
+                                 apply(false);
                                  game::VehicleController::rideTrial = -1;
-                                 note = say("of %d looks: you drag %d (at him %d), you are dragged %d; he drags %d (at you %d), he is dragged %d; out of the seat %d%s", samples,
-                                            lowSamples, meAimsAtHim, meDragged, heDrags, heAimsAtMe, heDragged, unknown, trace.c_str());
+                                 note = say("of %d looks: you drag %d, you are dragged %d; he drags %d, he is dragged %d; out of the seat %d%s", samples,
+                                            lowSamples, meDragged, heDrags, heDragged, unknown, trace.c_str());
                                  return lowSamples == 0 && heDrags == 0 && meDragged == 0 && unknown == 0 ? Verdict::Pass : Verdict::Fail;
                              }});
         tests.push_back({"out: you get out again and stand", 15000,
@@ -647,7 +650,6 @@ struct SelfTest::Impl {
         if (other) other->stop();
         other.reset();
         game::VehicleController::rideTrial = -1;
-        if (there(me)) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
         calmPolice(false);
         g.leave();
         if (there(car)) {
@@ -717,7 +719,7 @@ struct SelfTest::Impl {
             begun = true;
             startedAt = now;
             step = samples = lowSamples = unknown = 0;
-            heDrags = heDragged = heAimsAtMe = meDragged = meAimsAtHim = 0;
+            heDrags = heDragged = meDragged = 0;
             trace.clear();
             stepAt = 0;
             low = restHand = biteHand = 9.f;
