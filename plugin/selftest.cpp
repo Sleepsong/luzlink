@@ -212,6 +212,7 @@ struct SelfTest::Impl {
     float tall = game::kNoHead, low = 9.f;
     float restHand = 9.f, biteHand = 9.f;
     float tookGrip = 9.f;
+    int heDrags = 0, heDragged = 0, heAimsAtMe = 0, meDragged = 0, meAimsAtHim = 0;
     int samples = 0, lowSamples = 0, unknown = 0, step = 0;
     std::string trace;
     uint32_t stepAt = 0;
@@ -538,14 +539,23 @@ struct SelfTest::Impl {
                                  ++samples;
                                  const bool drags = PED::IS_PED_JACKING(me) != FALSE;
                                  if (drags) ++lowSamples;
+                                 if (there(f)) {
+                                     // Who does what to whom, both ways.
+                                     if (PED::IS_PED_JACKING(f)) ++heDrags;
+                                     if (PED::IS_PED_BEING_JACKED(f)) ++heDragged;
+                                     if (PED::GET_JACK_TARGET(f) == me) ++heAimsAtMe;
+                                 }
+                                 if (PED::IS_PED_BEING_JACKED(me)) ++meDragged;
+                                 if (PED::GET_JACK_TARGET(me) == f) ++meAimsAtHim;
                                  if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) != f || seat != 0) ++unknown;
                                  if (drags && step == 2) step = 3, trace = say(", first after %.1f s", timeDiff(now, stepAt) / 1000.f);
                                  if (t < 9000) return Verdict::Running;
                                  PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
                                  if (kTrials[i].flags >= 0) AITRANSPORT::_CLEAR_ALL_SEAT_PREFERENCE_SLOTS(me);
                                  VehicleController::rideTrial = -1;
-                                 note = say("dragging in %d of %d looks%s, somebody out of the seat in %d", lowSamples, samples, trace.c_str(), unknown);
-                                 return lowSamples == 0 && unknown == 0 ? Verdict::Pass : Verdict::Fail;
+                                 note = say("of %d looks: you drag %d (at him %d), you are dragged %d; he drags %d (at you %d), he is dragged %d; out of the seat %d%s", samples,
+                                            lowSamples, meAimsAtHim, meDragged, heDrags, heAimsAtMe, heDragged, unknown, trace.c_str());
+                                 return lowSamples == 0 && heDrags == 0 && meDragged == 0 && unknown == 0 ? Verdict::Pass : Verdict::Fail;
                              }});
         tests.push_back({"out: you get out again and stand", 15000,
                          [this](Ghost&, uint32_t now, uint32_t, std::string& note) {
@@ -707,6 +717,7 @@ struct SelfTest::Impl {
             begun = true;
             startedAt = now;
             step = samples = lowSamples = unknown = 0;
+            heDrags = heDragged = heAimsAtMe = meDragged = meAimsAtHim = 0;
             trace.clear();
             stepAt = 0;
             low = restHand = biteHand = 9.f;
