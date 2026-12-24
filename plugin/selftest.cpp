@@ -629,6 +629,36 @@ struct SelfTest::Impl {
                              if (over && step == 1 && samples == 0) return note += "; you did not get in", Verdict::Skip;
                              return seat >= 0 && driver == f && samples < 5 ? Verdict::Pass : Verdict::Fail;
                          }});
+        tests.push_back({"wheel: he gets out, you may drive", 40000,
+                         [this](Ghost& g, uint32_t now, uint32_t t, std::string& note) {
+                             const Entity me = game::activeLocalPed(), f = figure(g);
+                             if (!carId || !there(car)) return note = "no car", Verdict::Skip;
+                             const int seat = game::seatOf(me, car);
+                             if (step == 0) {  // both in, as after a ride
+                                 ride();
+                                 other->car = carId;
+                                 if (seat != 0) {
+                                     TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                                     PED::SET_PED_INTO_VEHICLE(me, car, 0);
+                                 }
+                                 if (t < 3500) return Verdict::Running;
+                                 step = 1;
+                                 stepAt = now;
+                                 TASK::TASK_LEAVE_VEHICLE(me, car, 0, Entity{}, 0, 0);
+                             }
+                             if (step >= 1) stand(), other->car = 0;  // he is out of it
+                             if (step == 1) {
+                                 if (seat >= -1 || timeDiff(now, stepAt) < 4000) return Verdict::Running;
+                                 step = 2;
+                                 stepAt = now;
+                                 TASK::TASK_ENTER_VEHICLE(me, car, 10000, -1, 2.f, 1);
+                             }
+                             if (step == 2 && seat == -1) step = 3, stepAt = now;
+                             const bool over = t > 36000;
+                             if (!over && !(step == 3 && timeDiff(now, stepAt) > 2500)) return Verdict::Running;
+                             note = say("you in seat %d, he sits in it: %d", seat, VEHICLE::GET_PED_IN_VEHICLE_SEAT(car, -1) == f ? 1 : 0);
+                             return seat == -1 ? Verdict::Pass : Verdict::Fail;
+                         }});
         (void)all;
     }
 

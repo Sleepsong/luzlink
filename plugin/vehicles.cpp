@@ -49,8 +49,25 @@ void VehicleController::clearRadio() {
     radioCar_ = {};
 }
 
+void VehicleController::soleDriver(Entity car, Entity driver, uint32_t now) {
+    soleSeen_ = now ? now : 1u;
+    if (soleCar_ == car && timeDiff(now, soleAt_) < 1000) return;
+    if (soleCar_ != car) freeWheel();
+    VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(car, driver, 0);
+    soleCar_ = car;
+    soleAt_ = now;
+}
+
+void VehicleController::freeWheel() {
+    if (exists(soleCar_)) VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(soleCar_, Entity{}, 0);
+    soleCar_ = {};
+}
+
 void VehicleController::reset(uint32_t now) {
     clearRadio();
+    freeWheel();
+    rideCar_ = {};
+    rideAt_ = 0;
     radio_ = {};
     radioSent_ = radioReceived_ = radioApplied_ = attempted_ = 0;
     sync_.reset(now);
@@ -251,8 +268,14 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
     // out it is too late: so into a passenger seat as soon as it reaches for the driver's door, and again until it is so.
     const bool partnerDrives = cfg_.passengerRedirect && exists(puppet) && validMe && !myCar.valid();
     // Beside the partner, too: about a second after a star the game has the passenger throw the driver out, without any
-    // button (self-test 2026-12-24). The figure cannot be dragged out meanwhile; if it is all the same, everybody goes back.
-    // Outside the car it can be: that is how a press at the driver's door is noticed.
+    // button, as from a taxi. Not from the car's exclusive driver (self-test 2026-12-24: no help were SET_PED_CAN_BE_DRAGGED_OUT,
+    // the seat preference and locked doors). Only while this player sits beside it: outside, being dragged out is how a press
+    // at the driver's door is noticed, and once the partner has left the wheel this player may take it.
+    const bool besideNow = cfg_.passengerRedirect && exists(puppet) && validMe && !suspended && rideTrial == -1 && myCar.valid() &&
+                           localSeat >= 0 && sync_.swapPhase() == SwapPhase::Idle &&
+                           VEHICLE::GET_PED_IN_VEHICLE_SEAT(myCar, kSeatDriver) == puppet;
+    if (besideNow) soleDriver(myCar, puppet, now);
+    else if (soleCar_.valid() && (timeDiff(now, soleSeen_) >= 400 || !exists(puppet) || sync_.swapPhase() != SwapPhase::Idle)) freeWheel();
     if (cfg_.passengerRedirect && exists(puppet) && validMe && !suspended) {
         const bool beside = myCar.valid() && localSeat >= 0 && VEHICLE::GET_PED_IN_VEHICLE_SEAT(myCar, kSeatDriver) == puppet;
         if (beside) {
@@ -261,15 +284,9 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
             rideAt_ = now ? now : 1u;
         }
         const bool riding = exists(rideCar_) && rideAt_ && timeDiff(now, rideAt_) < 1500;
-        if (heldFigure_ != puppet || held_ != riding || (riding && timeDiff(now, heldAt_) >= 1000)) {
-            PED::SET_PED_CAN_BE_DRAGGED_OUT(puppet, riding && rideTrial == -1 ? FALSE : TRUE);
-            heldFigure_ = puppet;
-            held_ = riding;
-            heldAt_ = now;
-        }
         const bool dragging = rideTrial == -1 && riding && PED::IS_PED_JACKING(me) != FALSE && (beside || PED::GET_JACK_TARGET(me) == puppet);
         const bool thrown = riding && !beside && pulledAt_ && timeDiff(now, pulledAt_) < 400 && pulledFrom_ == rideCar_;
-        if ((dragging || thrown) && (!rideBackAt_ || timeDiff(now, rideBackAt_) >= 150)) {
+        if ((dragging || thrown) && (!rideBackAt_ || timeDiff(now, rideBackAt_) >= 500)) {
             rideBackAt_ = now ? now : 1u;
             pulledAt_ = 0;
             TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
@@ -507,6 +524,7 @@ void VehicleController::tick(Link& link, SharedWorld& shared, uint32_t now, cons
         notify(ui("Partner wants to swap the driver seat (F4 → Swap driver seat)", "Partner möchte den Fahrersitz tauschen (F4 → Fahrersitz tauschen)"), true, 0);
     }
     if (drain.swapExecute) {
+        freeWheel();
         swapExecVeh_ = drain.swapExecVehicle;
         swapExecBecomeDriver_ = drain.swapBecomeDriver;
         swapExecTargetSeat_ = drain.swapTargetSeat;

@@ -74,11 +74,14 @@ private:
     uint32_t seatFrom_ = 0;
     int seatTries_ = 0;
     // This player as the partner's passenger: car, seat, when last so, and how often the game reached for the wheel.
-    Entity rideCar_{}, heldFigure_{};
+    Entity rideCar_{};
+    Entity soleCar_{};       // the car only the partner's figure may drive, as this player sits beside it
+    uint32_t soleAt_ = 0, soleSeen_ = 0;
+    void soleDriver(Entity car, Entity driver, uint32_t now);
+    void freeWheel();
     int rideSeat_ = -2;
-    uint32_t rideAt_ = 0, heldAt_ = 0, rideBackAt_ = 0;
+    uint32_t rideAt_ = 0, rideBackAt_ = 0;
     int rideBacks_ = 0;
-    bool held_ = false;
     uint32_t pulledAt_ = 0;
     Entity pulledFrom_{};
     int boardAim_ = -99, boardLogs_ = 0;
